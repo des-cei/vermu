@@ -100,8 +100,8 @@ module vpu_dispatch
     assign fu_result[FU_VSLD]                    = fu_vsld.exe_wrapper_result;
 
     function automatic logic [FRAG_CNT_W-1:0] calc_total_frags(
-        input logic [7:0] vl,
-        input sew_e       veew,     
+        input vl_t        vl,
+        input sew_e       veew,
         input logic [3:0] emul_val,
         input vec_instr_e vec_instr,
         input logic       vta

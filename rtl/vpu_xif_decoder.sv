@@ -772,9 +772,10 @@ import vpu_pkg::*;
                         uses_vs1 = 1'b1;
                         uses_vs2 = 1'b1;
 
-                        emul_vd  = lmul_x2(vtype_i.vlmul, illegal_emul_vs2);
+                        emul_vd  = LMUL_1;
                         emul_vs1 = LMUL_1;
                         emul_vs2 = vtype_i.vlmul;
+                        void'(dbl_sew(vtype_i.vsew, illegal_sew));
                     end
 
                     ///////////////

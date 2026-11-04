@@ -40,6 +40,10 @@ package tb_vpu_pkg;
     localparam logic [5:0] F6_VREDMAXU = 6'b000110;
     localparam logic [5:0] F6_VREDMAX  = 6'b000111;
 
+    // OP-V funct6, widening integer reductions (OPIVV group)
+    localparam logic [5:0] F6_VWREDSUMU = 6'b110000;
+    localparam logic [5:0] F6_VWREDSUM  = 6'b110001;
+
     // OP-V funct6, single-width integer multiply-add (OPMVV / OPMVX group)
     localparam logic [5:0] F6_VMADD    = 6'b101001;
     localparam logic [5:0] F6_VNMSUB   = 6'b101011;
@@ -207,6 +211,23 @@ package tb_vpu_pkg;
             rvv_instr_pkg::VREDMAX_VS:  return (vtb_sext(e, sew) > vtb_sext(a, sew)) ? e : a;
             default: $fatal(1, "vtb_red_step: instruction %s not supported", instr.name());
         endcase
+    endfunction
+
+    // One step of a widening integer reduction (RVV 14.2): acc (2*SEW) + ext(elem) (SEW),
+    // result truncated to 2*SEW. vwredsum sign-extends elem, vwredsumu zero-extends it.
+    // 'sew' is the narrow SEW (8 or 16).
+    function automatic logic [31:0] vtb_wred_step(input rvv_instr_pkg::vec_instr_e instr,
+                                                  input logic [31:0] acc,
+                                                  input logic [31:0] elem,
+                                                  input int sew);
+        int          w = 2 * sew;
+        logic [31:0] e;
+        case (instr)
+            rvv_instr_pkg::VWREDSUMU_VS: e = vtb_trunc(elem, sew);
+            rvv_instr_pkg::VWREDSUM_VS:  e = vtb_trunc(32'(vtb_sext(elem, sew)), w);
+            default: $fatal(1, "vtb_wred_step: instruction %s not supported", instr.name());
+        endcase
+        return vtb_trunc(vtb_trunc(acc, w) + e, w);
     endfunction
 
     // One element of an OPI* integer arithmetic/logic/shift/min-max op, result truncated to SEW.
@@ -572,6 +593,7 @@ package tb_vpu_pkg;
     endfunction
  
     // vred<op>.vs vd, vs2, vs1   (OPMVV)  : vd[0] = vs1[0] OP vs2[0..vl-1]
+    // vwredsum[u].vs vd, vs2, vs1 (OPIVV) : vd[0] (2*SEW) = vs1[0] (2*SEW) + ext(vs2[0..vl-1])
     function automatic logic [31:0] vtb_enc_red(
         input rvv_instr_pkg::vec_instr_e instr,
         input logic [4:0] vd,
@@ -580,6 +602,11 @@ package tb_vpu_pkg;
         input logic       vm = 1'b1
     );
         logic [5:0] f6;
+        case (instr)
+            rvv_instr_pkg::VWREDSUMU_VS: return vtb_opv(F6_VWREDSUMU, vm, vs2, vs1, FMT_OPIVV, vd);
+            rvv_instr_pkg::VWREDSUM_VS:  return vtb_opv(F6_VWREDSUM,  vm, vs2, vs1, FMT_OPIVV, vd);
+            default: ;
+        endcase
         case (instr)
             rvv_instr_pkg::VREDSUM_VS:  f6 = F6_VREDSUM;
             rvv_instr_pkg::VREDAND_VS:  f6 = F6_VREDAND;

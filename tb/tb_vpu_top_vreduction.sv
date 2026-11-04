@@ -29,7 +29,8 @@ module tb_vpu_top_vreduction;
 
     localparam bit          CHECK_TAIL    = 1'b1;       
     localparam bit          TEST_VL0      = 1'b1;       
-    localparam bit          VERBOSE_PASS  = 1'b0;       
+    localparam bit          VERBOSE_PASS  = 1'b0;
+    localparam bit          TEST_WIDENING = 1'b1;       // vwredsum[u].vs
     localparam int unsigned RAND_SEED     = 32'hC0FFEE;
 
     // Stress knobs for the memory model
@@ -104,8 +105,15 @@ module tb_vpu_top_vreduction;
             rvv_instr_pkg::VREDMIN_VS:  return "vredmin.vs";
             rvv_instr_pkg::VREDMAXU_VS: return "vredmaxu.vs";
             rvv_instr_pkg::VREDMAX_VS:  return "vredmax.vs";
+            rvv_instr_pkg::VWREDSUMU_VS: return "vwredsumu.vs";
+            rvv_instr_pkg::VWREDSUM_VS:  return "vwredsum.vs";
             default:                    return instr.name();
         endcase
+    endfunction
+
+    // Widening reduction: vd/vs1 are 2*SEW (EMUL=1), vs2 is SEW
+    function automatic bit is_wred(input rvv_instr_pkg::vec_instr_e instr);
+        return instr inside {rvv_instr_pkg::VWREDSUMU_VS, rvv_instr_pkg::VWREDSUM_VS};
     endfunction
 
     function automatic void write_elem(input logic [31:0] base, input int idx, input int sew,
@@ -116,21 +124,24 @@ module tb_vpu_top_vreduction;
 
     task automatic run_red_case(input red_case_t c);
         int lmul_x8    = vtb_lmul_x8(c.lmul_log2);
+        bit wide       = is_wred(c.instr);
+        int dsew       = wide ? 2 * c.sew : c.sew;             // EEW of vd / vs1
         bit vs2_ok     = vtb_vreg_aligned(c.vs2, lmul_x8);
-        bit legal      = vs2_ok;                               
-        int vlmax      = vtb_vlmax(VLEN, c.sew, c.lmul_log2);  
-        int vlmax1     = VLEN / c.sew;                          
+        bit sew_ok     = !(wide && c.sew == 32);               // 2*SEW > ELEN: reserved
+        bit legal      = vs2_ok && sew_ok;
+        int vlmax      = vtb_vlmax(VLEN, c.sew, c.lmul_log2);
+        int vlmax1     = VLEN / dsew;
         int exp_vl     = vtb_expected_vl(c.avl, vlmax);
         int grp_bytes  = vlmax  * c.sew / 8;
         int reg_bytes  = VLEN / 8;
         bit same_reg   = (c.vd == c.vs1);
-        logic [31:0] old_base = same_reg ? SRC1_BASE : OLD_BASE;   
-        logic [31:0] acc      = vtb_trunc(c.acc, c.sew);
+        logic [31:0] old_base = same_reg ? SRC1_BASE : OLD_BASE;
+        logic [31:0] acc      = vtb_trunc(c.acc, dsew);
         logic [31:0] exp0, all_ones;
         bit          accepted;
         string       tag;
 
-        all_ones = vtb_trunc('1, c.sew);
+        all_ones = vtb_trunc('1, dsew);
         // $display("all ones = %0h", all_ones);
 
         tag = $sformatf("%s v%0d,v%0d,v%0d SEW=%0d LMUL=%s avl=%0d vl=%0d pat=%s acc=%0h",
@@ -144,7 +155,7 @@ module tb_vpu_top_vreduction;
         mem.clear_mem();
         mem.fill_incr(OLD_BASE,  reg_bytes, 8'h40);          // OLD[i]  = 0x40 + i
         mem.fill_incr(SRC1_BASE, reg_bytes, 8'h60);          // vs1[i>0] must be ignored
-        write_elem(SRC1_BASE, 0, c.sew, acc);                // vs1[0]  = accumulator
+        write_elem(SRC1_BASE, 0, dsew, acc);                 // vs1[0]  = accumulator
         case (c.pat)
             PAT_INCR: mem.fill_incr(SRC2_BASE, grp_bytes, 8'h01);
             default:  for (int b = 0; b < grp_bytes; b++) mem.write8(SRC2_BASE + b, 8'($urandom));
@@ -152,11 +163,11 @@ module tb_vpu_top_vreduction;
         mem.fill(DST_BASE, reg_bytes + 16, SENTINEL);
 
         if (legal) begin
-            configure_vtype(c.sew, 0, AVL_MAX, vlmax1);
+            configure_vtype(dsew, 0, AVL_MAX, vlmax1);
             if (!same_reg)
-                issue_instr(vtb_vle(c.sew, 5'(c.vd), X_ADDR), OLD_BASE, 1'b1,
+                issue_instr(vtb_vle(dsew, 5'(c.vd), X_ADDR), OLD_BASE, 1'b1,
                             {"preload vd: ", tag}, accepted);
-            issue_instr(vtb_vle(c.sew, 5'(c.vs1), X_ADDR), SRC1_BASE, 1'b1,
+            issue_instr(vtb_vle(dsew, 5'(c.vs1), X_ADDR), SRC1_BASE, 1'b1,
                         {"preload vs1: ", tag}, accepted);
             configure_vtype(c.sew, c.lmul_log2, AVL_MAX, vlmax);
             issue_instr(vtb_vle(c.sew, 5'(c.vs2), X_ADDR), SRC2_BASE, 1'b1,
@@ -166,7 +177,8 @@ module tb_vpu_top_vreduction;
         // reference result
         exp0 = acc;
         for (int i = 0; i < exp_vl; i++)
-            exp0 = vtb_red_step(c.instr, exp0, read_elem(SRC2_BASE, i, c.sew), c.sew);
+            exp0 = wide ? vtb_wred_step(c.instr, exp0, read_elem(SRC2_BASE, i, c.sew), c.sew)
+                        : vtb_red_step (c.instr, exp0, read_elem(SRC2_BASE, i, c.sew), c.sew);
 
         configure_vtype(c.sew, c.lmul_log2, c.avl, exp_vl);
         mem.clear_log();
@@ -176,17 +188,17 @@ module tb_vpu_top_vreduction;
             check(mem.access_log.size() == 0, {"reduction touched the bus: ", tag});
 
         `ifndef VPU_VRF_BYTE
-            configure_vtype(c.sew, 0, AVL_MAX, vlmax1);
-            issue_instr(vtb_vse(c.sew, 5'(c.vd), X_ADDR), DST_BASE, 1'b1,
+            configure_vtype(dsew, 0, AVL_MAX, vlmax1);
+            issue_instr(vtb_vse(dsew, 5'(c.vd), X_ADDR), DST_BASE, 1'b1,
                         {"dump vd: ", tag}, accepted);
         `endif
             for (int i = 0; i < vlmax1; i++) begin
         `ifdef VPU_VRF_BYTE
-                logic [31:0] got = vrf_elem(c.vd, i, c.sew);          
+                logic [31:0] got = vrf_elem(c.vd, i, dsew);
         `else
-                logic [31:0] got = read_elem(DST_BASE, i, c.sew);     
+                logic [31:0] got = read_elem(DST_BASE, i, dsew);
         `endif
-                logic [31:0] old = read_elem(old_base, i, c.sew);
+                logic [31:0] old = read_elem(old_base, i, dsew);
                 if (i == 0) begin
                     logic [31:0] exp = (exp_vl > 0) ? exp0 : old;
                     if (got !== exp) begin
@@ -209,17 +221,19 @@ module tb_vpu_top_vreduction;
         if (case_errors) case_failed++;
         if (case_errors || VERBOSE_PASS)
             $display("[%0t] %s  %s  [%s]", $time, case_errors ? "FAIL" : "PASS", tag,
-                     legal ? "legal" : "illegal: vs2 misaligned");
+                     legal ? "legal" : (!sew_ok ? "illegal: 2*SEW > ELEN" : "illegal: vs2 misaligned"));
     endtask
 
     //----------------------------------------------------------------------
     // Test sequence
     //----------------------------------------------------------------------
-    rvv_instr_pkg::vec_instr_e instrs [1] = '{rvv_instr_pkg::VREDSUM_VS};
-    // rvv_instr_pkg::vec_instr_e instrs [8] = '{rvv_instr_pkg::VREDSUM_VS,  rvv_instr_pkg::VREDAND_VS,
-    //                                           rvv_instr_pkg::VREDOR_VS,   rvv_instr_pkg::VREDXOR_VS,
-    //                                           rvv_instr_pkg::VREDMINU_VS, rvv_instr_pkg::VREDMIN_VS,
-    //                                           rvv_instr_pkg::VREDMAXU_VS, rvv_instr_pkg::VREDMAX_VS};
+    // rvv_instr_pkg::vec_instr_e instrs [1] = '{rvv_instr_pkg::VREDSUM_VS};
+    // Widening ones last, so the single-width results come first
+    rvv_instr_pkg::vec_instr_e instrs [10] = '{rvv_instr_pkg::VREDSUM_VS,  rvv_instr_pkg::VREDAND_VS,
+                                              rvv_instr_pkg::VREDOR_VS,   rvv_instr_pkg::VREDXOR_VS,
+                                              rvv_instr_pkg::VREDMINU_VS, rvv_instr_pkg::VREDMIN_VS,
+                                              rvv_instr_pkg::VREDMAXU_VS, rvv_instr_pkg::VREDMAX_VS,
+                                              rvv_instr_pkg::VWREDSUMU_VS, rvv_instr_pkg::VWREDSUM_VS};
     int          sews     [3] = '{8, 16, 32};
     pattern_e    pats     [2] = '{PAT_INCR, PAT_RAND};
     logic [31:0] accs     [4] = '{32'h0000_0000, 32'h1234_5678, 32'hFFFF_FFFF, 32'h8000_8080};
@@ -233,10 +247,26 @@ module tb_vpu_top_vreduction;
         do_reset();
 
         foreach (instrs[n]) foreach (sews[s]) for (int l = LMUL_LOG2_MIN; l <= 3; l++) begin
-            if (!vtb_vtype_legal(sews[s], l, ELEN)) continue;   
+            if (!vtb_vtype_legal(sews[s], l, ELEN)) continue;
+            if (is_wred(instrs[n]) && !TEST_WIDENING) continue;
 
             vlmax = vtb_vlmax(VLEN, sews[s], l);
             regs  = vtb_emul_regs(vtb_lmul_x8(l));
+
+            // Negative test: widening reduction at SEW = 32 (2*SEW > ELEN) must be REJECTED
+            if (is_wred(instrs[n]) && sews[s] == 32) begin
+                c = '{instr    : instrs[n],
+                      sew      : sews[s],
+                      lmul_log2: l,
+                      avl      : vlmax,
+                      vd       : VD_REG,
+                      vs1      : VS1_REG,
+                      vs2      : VS2_REG,
+                      pat      : PAT_INCR,
+                      acc      : 32'h1};
+                run_red_case(c);
+                continue;
+            end
             avls  = '{0, 1, vlmax / 2 + 1, vlmax};   
 
             foreach (avls[a]) begin

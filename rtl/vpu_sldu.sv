@@ -152,28 +152,98 @@ module vpu_sldu
                     result_o = op_s2_i;
                     result_valid = 1'b1;
                 end
-                VREDSUM_VS: begin       
+                VREDSUM_VS,
+                VREDMAXU_VS,
+                VREDMAX_VS,
+                VREDMIN_VS,
+                VREDMINU_VS,
+                VREDAND_VS,
+                VREDOR_VS,
+                VREDXOR_VS: begin       
                     // # vd[0] = sum( vs1[0] , vs2[*] )
+                    logic is_signed;
+                    is_signed = (instr == VREDMAX_VS || instr == VREDMIN_VS) ? 1'b1 : 1'b0;
+
                     unique case (sew)
                         SEW_8: begin
                             acc[7:0] = (next_frag == 0) ? op_s1[7:0] : acc_q[7:0];
                             for (int e = 0; e < DW/8; e++)
-                                if (e < iter_vl) acc[7:0] += op_s2_i[e*8 +: 8];
+                                if (e < iter_vl) begin 
+                                    unique case (instr)
+                                        VREDSUM_VS: begin     acc[7:0] += op_s2_i[e*8 +: 8]; 
+                                        end
+                                        VREDMAXU_VS,
+                                        VREDMAX_VS:     acc[7:0] = $signed({acc[7] & is_signed, acc[7:0]}) > $signed({op_s2_i[e*8+7] & is_signed, op_s2_i[e*8 +: 8]}) 
+                                                                    ? acc[7:0] : op_s2_i[e*8 +: 8];
+                                        VREDMINU_VS,
+                                        VREDMIN_VS:     acc[7:0] = $signed({acc[7] & is_signed, acc[7:0]}) <= $signed({op_s2_i[e*8+7] & is_signed, op_s2_i[e*8 +: 8]}) 
+                                                                    ? acc[7:0] : op_s2_i[e*8 +: 8];  
+                                        VREDAND_VS:     acc[7:0] = acc[7:0] & op_s2_i[e*8 +: 8]; 
+                                        VREDOR_VS:      acc[7:0] = acc[7:0] | op_s2_i[e*8 +: 8]; 
+                                        VREDXOR_VS:     acc[7:0] = acc[7:0] ^ op_s2_i[e*8 +: 8]; 
+                                    endcase
+                                end
                         end
                         SEW_16: begin
                             acc[15:0] = (next_frag == 0) ? op_s1[15:0] : acc_q[15:0];
                             for (int e = 0; e < DW/16; e++)
-                                if (e < iter_vl) acc[15:0] += op_s2_i[e*16 +: 16];
+                                if (e < iter_vl) begin
+                                    unique case (instr)
+                                        VREDSUM_VS:     acc[15:0] += op_s2_i[e*16 +: 16];
+                                        VREDMAXU_VS,
+                                        VREDMAX_VS:     acc[15:0] = $signed({acc[15] & is_signed, acc[15:0]}) > $signed({op_s2_i[e*16+15] & is_signed, op_s2_i[e*16 +: 16]})
+                                                                    ? acc[15:0] : op_s2_i[e*16 +: 16];
+                                        VREDMINU_VS,
+                                        VREDMIN_VS:     acc[15:0] = $signed({acc[15] & is_signed, acc[15:0]}) <= $signed({op_s2_i[e*16+15] & is_signed, op_s2_i[e*16 +: 16]})
+                                                                    ? acc[15:0] : op_s2_i[e*16 +: 16];
+                                        VREDAND_VS:     acc[15:0] = acc[15:0] & op_s2_i[e*16 +: 16];
+                                        VREDOR_VS:      acc[15:0] = acc[15:0] | op_s2_i[e*16 +: 16];
+                                        VREDXOR_VS:     acc[15:0] = acc[15:0] ^ op_s2_i[e*16 +: 16];
+                                    endcase
+                                end
                         end
                         SEW_32: begin
                             acc = (next_frag == 0) ? op_s1[31:0] : acc_q[31:0];
                             for (int e = 0; e < DW/32; e++)
-                                if (e < iter_vl) acc += op_s2_i[e*32 +: 32];
+                                if (e < iter_vl) begin
+                                    unique case (instr)
+                                        VREDSUM_VS:      acc += op_s2_i[e*32 +: 32];                         
+                                        VREDMAXU_VS,
+                                        VREDMAX_VS:     acc = $signed({acc[31] & is_signed, acc}) > $signed({op_s2_i[e*32+31] & is_signed, op_s2_i[e*32 +: 32]})
+                                                               ? acc : op_s2_i[e*32 +: 32];
+                                        VREDMINU_VS,
+                                        VREDMIN_VS:     acc = $signed({acc[31] & is_signed, acc}) <= $signed({op_s2_i[e*32+31] & is_signed, op_s2_i[e*32 +: 32]})
+                                                               ? acc : op_s2_i[e*32 +: 32];
+                                        VREDAND_VS:     acc = acc & op_s2_i[e*32 +: 32];
+                                        VREDOR_VS:      acc = acc | op_s2_i[e*32 +: 32];
+                                        VREDXOR_VS:     acc = acc ^ op_s2_i[e*32 +: 32];
+                                    endcase
+                                end
                         end
                         default: ;
                     endcase
                     result_o[31:0] = acc;   // only element 0 (SEW bits) is meaningful; rest is 0
+                    result_valid   = 1'b1;
+                end
+                VWREDSUMU_VS,
+                VWREDSUM_VS: begin
+                    // vd[0] = vs1[0] (2*SEW) + sum(ext(vs2[*])) (SEW)
+                    automatic logic vs2_sext = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.vs2_sext;
 
+                    unique case (sew)
+                        SEW_8: begin
+                            acc[15:0] = (next_frag == 0) ? op_s1[15:0] : acc_q[15:0];
+                            for (int e = 0; e < DW/8; e++)
+                                if (e < iter_vl) acc[15:0] += {{8{vs2_sext & op_s2_i[e*8+7]}}, op_s2_i[e*8 +: 8]};
+                        end
+                        SEW_16: begin
+                            acc = (next_frag == 0) ? op_s1[31:0] : acc_q;
+                            for (int e = 0; e < DW/16; e++)
+                                if (e < iter_vl) acc += {{16{vs2_sext & op_s2_i[e*16+15]}}, op_s2_i[e*16 +: 16]};
+                        end
+                        default: ;   // SEW=32: illegal (ew_illegal)
+                    endcase
+                    result_o[31:0] = acc;
                     result_valid   = 1'b1;
                 end
                 default: ;
