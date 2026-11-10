@@ -133,7 +133,7 @@
         case_errors++;
         if (case_errors <= 6) begin           // do not flood the log
             $error("[%0t] %s", $time, msg);
-            // $stop;
+            $stop;
         end
     endtask
 
@@ -171,14 +171,16 @@
               $sformatf("vl mismatch: got %0d, expected %0d", 32'(res.data), exp_vl));
     endtask
 
-    // Issue any instruction
+    // Issue any instruction. rs2 (optional, last) is the second scalar operand, e.g. the
+    // byte stride of vlse/vsse; the CPU model forwards it for LOAD/STORE opcodes only.
     task automatic issue_instr_res(input logic [31:0] instr, input logic [31:0] rs1,
                                    input bit expect_accept, input string tag,
-                                   output bit accepted, output x_result_t res);
+                                   output bit accepted, output x_result_t res,
+                                   input logic [31:0] rs2 = '0);
         id_t id = alloc_id();
 
         res = '0;
-        xif_model.queue_instruction(instr, HARTID, id, rs1, 0);
+        xif_model.queue_instruction(instr, HARTID, id, rs1, rs2);
         xif_model.wait_issue_resp(id, accepted);
 
         if (accepted !== expect_accept)
@@ -190,9 +192,9 @@
 
     task automatic issue_instr(input logic [31:0] instr, input logic [31:0] rs1,
                                input bit expect_accept, input string tag,
-                               output bit accepted);
+                               output bit accepted, input logic [31:0] rs2 = '0);
         x_result_t res;
-        issue_instr_res(instr, rs1, expect_accept, tag, accepted, res);
+        issue_instr_res(instr, rs1, expect_accept, tag, accepted, res, rs2);
     endtask
 
     //----------------------------------------------------------------------

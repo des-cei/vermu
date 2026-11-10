@@ -55,10 +55,12 @@ filesets:
         - tb/tb_vpu_xif_decoder.sv
         - tb/tb_vpu_obi_lsu_top.sv
         - tb/tb_vpu_top_lsu_eew.sv
+        - tb/tb_vpu_top_lsu_strided.sv
         - tb/tb_vpu_top_vmv.sv
         - tb/tb_vpu_top_vmv_scalar.sv
         - tb/tb_vpu_top_vmvnr.sv
         - tb/tb_vpu_top_vreduction.sv
+        - tb/tb_vpu_top_vmask_count.sv
         - tb/tb_vpu_top_vmul.sv
         - tb/tb_vpu_top_vwadd_w.sv
         - tb/tb_vpu_top_vwadd.sv

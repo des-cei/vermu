@@ -33,7 +33,7 @@ import vpu_pkg::*;
     logic accept;
     logic dma_active_q;     
     logic pending_q;        
-    logic rw_q;
+    logic rw_q;             // Read [0] or write [1]
 
 
     logic [DATA_WIDTH-1:0] store_data [PORTS];
@@ -52,14 +52,16 @@ import vpu_pkg::*;
     logic all_done;
     logic transfer_done;
 
-    logic [2:0] eew_d, eew_q;
+    logic [2:0]           eew_d, eew_q;
     logic [POS_WIDTH-1:0] element_bytes_d, element_bytes_q;
     logic [ADDR_WIDTH-1:0] addr_d [PORTS];
     logic [ADDR_WIDTH-1:0] addr_q [PORTS];
-    logic [SIZE_WIDTH-1:0] size_d [PORTS];
+    logic [SIZE_WIDTH-1:0] size_d [PORTS]; // Transfer size
     logic [SIZE_WIDTH-1:0] size_q [PORTS];
     logic [STRD_WIDTH-1:0] stride_d [PORTS];
     logic [STRD_WIDTH-1:0] stride_q [PORTS];
+    logic [SIZE_WIDTH-1:0] bytes_d [PORTS];   // packed bytes the LSU feeds/collects
+    logic [SIZE_WIDTH-1:0] bytes_q [PORTS];
 
     // logic [XLEN-1:0] base_raddr;
     vl_t    elem_base;
@@ -90,7 +92,7 @@ import vpu_pkg::*;
 
     // DMA request configuration . EEW
     always_comb begin
-        integer config_i;
+        integer config_in;
         unique case (instr_req.eew_vd)
             SEW_8: begin                           // EEW_8
                 eew_d = 3'd3;   
@@ -121,23 +123,26 @@ import vpu_pkg::*;
         stride_value  = (instr_req.mop == 2'b10) ? int'(instr_req.rs2_data) :
                         int'(element_bytes_d);   // TODO: other mop cases
 
-        for (config_i = 0; config_i < PORTS; config_i++) begin
-            offset_elements = config_i * elements_per_port;
+        for (config_in = 0; config_in < PORTS; config_in++) begin
+            offset_elements = config_in * elements_per_port;
             remaining_elements = (element_count > offset_elements) ?
                                  element_count - offset_elements : 0;
             port_elements = (remaining_elements > elements_per_port) ?
                             elements_per_port : remaining_elements;
-            // addr_d[config_i] = instr_req.rs1_data + ADDR_WIDTH'(offset_elements * stride_value);   // TODO: DATA_WIDTH? 
-            // addr_d[config_i] = instr_req.rs1_data + ADDR_WIDTH'(offset_elements * stride_value) + ADDR_WIDTH'(frag_idx * stride_value);   // TODO: DATA_WIDTH?   . Under dev          
-            // addr_d[config_i] = base_raddr +
-                                // ADDR_WIDTH'((frag_idx * PORTS + config_i)*(elements_per_port * stride_value));  // Temporary solution
-                            //    ADDR_WIDTH'((frag_idx * PORTS + config_i) * stride_value);      // working only for eew32
-            addr_d[config_i] = instr_req.rs1_data + ADDR_WIDTH'((elem_base + config_i*elements_per_port) * stride_value);
-            size_d[config_i] = SIZE_WIDTH'(port_elements * element_bytes_d);
-            stride_d[config_i] = STRD_WIDTH'(stride_value);
-            // $display("frag_idx=%d port=%d addr=%h offset_elements=%d remaining_elements=%d port_elements=%d",
-            //          frag_idx, config_i, addr_d[config_i], offset_elements,
-            //          remaining_elements, port_elements);
+            // addr_d[config_in] = instr_req.rs1_data + ADDR_WIDTH'(offset_elements * stride_value);   // TODO: DATA_WIDTH? 
+            // addr_d[config_in] = instr_req.rs1_data + ADDR_WIDTH'(offset_elements * stride_value) + ADDR_WIDTH'(frag_idx * stride_value);   // TODO: DATA_WIDTH?   . Under dev          
+            // addr_d[config_in] = base_raddr +
+                                // ADDR_WIDTH'((frag_idx * PORTS + config_in)*(elements_per_port * stride_value));  // Temporary solution
+                            //    ADDR_WIDTH'((frag_idx * PORTS + config_in) * stride_value);      // working only for eew32
+            stride_d[config_in] = STRD_WIDTH'((port_elements > 1) ? stride_value : element_bytes_d);
+            bytes_d[config_in]  = SIZE_WIDTH'(port_elements * element_bytes_d); 
+            size_d[config_in]   = SIZE_WIDTH'(port_elements * ((port_elements > 1) ? stride_value : element_bytes_d));
+            // size_d[config_in]   = SIZE_WIDTH'(port_elements * stride_value);
+            addr_d[config_in]   = instr_req.rs1_data + ADDR_WIDTH'((elem_base + config_in*elements_per_port) * stride_value);
+            
+            // $display("port=%d addr_d=%h offset_elements=%d remaining_elements=%d port_elements=%d",
+                    //  config_in, addr_d[config_in], offset_elements,
+                    //  remaining_elements, port_elements);
         end
     end
 
@@ -157,6 +162,7 @@ import vpu_pkg::*;
             for (port_i = 0; port_i < PORTS; port_i++) begin
                 addr_q[port_i]   <= '0;
                 size_q[port_i]   <= '0;
+                bytes_q[port_i]  <= '0;
                 stride_q[port_i] <= '0;
             end
         end else begin
@@ -173,13 +179,14 @@ import vpu_pkg::*;
                 for (port_i = 0; port_i < PORTS; port_i++) begin
                     addr_q[port_i]   <= addr_d[port_i];
                     size_q[port_i]   <= size_d[port_i];
+                    bytes_q[port_i]  <= bytes_d[port_i];
                     stride_q[port_i] <= stride_d[port_i];
                 end
             end else if (start) begin
                 dma_active_q <= 1'b1;
-                pending_q <= 1'b0;       // TODO: sense?. Assign start directly?
+                pending_q <= 1'b0;       // TODO: Assign start directly?
             end else if (transfer_done) begin
-                dma_active_q <= 1'b0;   // TODO: sense?
+                dma_active_q <= 1'b0;   
                 complete_q <= '{default: 1'b0};
             end
 
@@ -218,8 +225,6 @@ import vpu_pkg::*;
     end
 
    // Load_ready/store_valid
-   // assign store_valid[g] = active_q && rw_q && (size_q[g] != '0);
-   // assign load_ready[g] = active_q && !rw_q;
     always_comb begin
         integer idx;
         for (idx = 0; idx < PORTS; idx++) begin
@@ -232,7 +237,7 @@ import vpu_pkg::*;
                 load_ready[idx] = !rw_q;
             end   
 
-            if (instr_req.is_store && (store_pos_q[idx] == size_q[idx])) begin
+            if (instr_req.is_store && (store_pos_q[idx] == bytes_q[idx])) begin
                 store_valid[idx] = '0;
             end else begin
                 store_valid[idx] = rw_q && (size_q[idx] != '0);

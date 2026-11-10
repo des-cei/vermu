@@ -5,6 +5,14 @@
 
 `timescale 1ns/1ps
 
+// -----------------------------------------------------------------------------
+// Unit-stride loads / stores: vle8/16/32.v and vse8/16/32.v
+//
+//   vl<eew>.v vd,  rs1 
+//   vs<eew>.v vs3, rs1  
+//
+// -----------------------------------------------------------------------------
+
 // Optional white-box check of the register file. Define it to a hierarchical
 // path returning byte <byte_idx> of vector register <vreg>, e.g.
 `define VPU_VRF_BYTE
