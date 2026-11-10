@@ -52,6 +52,7 @@ import vpu_pkg::*;
     logic all_done;
     logic transfer_done;
 
+    logic                 rr_d, rr_q;
     logic [2:0]           eew_d, eew_q;
     logic [POS_WIDTH-1:0] element_bytes_d, element_bytes_q;
     logic [ADDR_WIDTH-1:0] addr_d [PORTS];
@@ -66,12 +67,20 @@ import vpu_pkg::*;
     // logic [XLEN-1:0] base_raddr;
     vl_t    elem_base;
     integer element_count;      // Number of elements to process in vector fragment
-    // integer frag_idx;           // Vector fragment index
+    // integer frag_idx;        // Vector fragment index
     integer elements_per_port;  // Max. number of elements that fit in that port.  
     integer offset_elements;    // Which element each ports starts from
     integer remaining_elements;
     integer port_elements;
     integer stride_value;
+    integer port_stride;        // Byte distance between two consecutive elements of one port
+
+    // Byte of the fragment holding the element a port is at.
+    function automatic int unsigned lane_byte(input int unsigned port, input int unsigned port_byte_pos,
+                                              input logic rr, input int unsigned eb);
+        return rr ? (port_byte_pos * PORTS + port * eb)     // blocked (port'th element)
+                    : (port * DATA_BYTES + port_byte_pos);  // rr (port_byte_pos'th element)
+    endfunction
 
     assign instr_req = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded;
     assign lsu_ready = !dma_active_q && !pending_q; // Ready for new instructions   
@@ -122,23 +131,29 @@ import vpu_pkg::*;
         // frag_idx      = int'(if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment.row_vd);
         stride_value  = (instr_req.mop == 2'b10) ? int'(instr_req.rs2_data) :
                         int'(element_bytes_d);   // TODO: other mop cases
-
+        rr_d          = (instr_req.mop == 2'b10);
+        
         for (config_in = 0; config_in < PORTS; config_in++) begin
-            offset_elements = config_in * elements_per_port;
-            remaining_elements = (element_count > offset_elements) ?
-                                 element_count - offset_elements : 0;
-            port_elements = (remaining_elements > elements_per_port) ?
-                            elements_per_port : remaining_elements;
-            // addr_d[config_in] = instr_req.rs1_data + ADDR_WIDTH'(offset_elements * stride_value);   // TODO: DATA_WIDTH? 
-            // addr_d[config_in] = instr_req.rs1_data + ADDR_WIDTH'(offset_elements * stride_value) + ADDR_WIDTH'(frag_idx * stride_value);   // TODO: DATA_WIDTH?   . Under dev          
-            // addr_d[config_in] = base_raddr +
-                                // ADDR_WIDTH'((frag_idx * PORTS + config_in)*(elements_per_port * stride_value));  // Temporary solution
-                            //    ADDR_WIDTH'((frag_idx * PORTS + config_in) * stride_value);      // working only for eew32
-            stride_d[config_in] = STRD_WIDTH'((port_elements > 1) ? stride_value : element_bytes_d);
+            if (rr_d) begin
+                offset_elements = config_in;
+                port_elements   = (element_count > config_in) ?
+                                  (element_count - config_in + PORTS - 1) / PORTS : 0;
+                port_stride     = PORTS * stride_value;
+            end else begin
+                offset_elements = config_in * elements_per_port;
+                remaining_elements = (element_count > offset_elements) ?
+                                     element_count - offset_elements : 0;
+                port_elements = (remaining_elements > elements_per_port) ?
+                                elements_per_port : remaining_elements;
+                port_stride = stride_value;
+            end
+            // stride_d[config_in] = STRD_WIDTH'((port_elements > 1) ? stride_value : element_bytes_d);
+            stride_d[config_in] = STRD_WIDTH'((port_elements > 1) ? port_stride : element_bytes_d);
             bytes_d[config_in]  = SIZE_WIDTH'(port_elements * element_bytes_d); 
-            size_d[config_in]   = SIZE_WIDTH'(port_elements * ((port_elements > 1) ? stride_value : element_bytes_d));
-            // size_d[config_in]   = SIZE_WIDTH'(port_elements * stride_value);
-            addr_d[config_in]   = instr_req.rs1_data + ADDR_WIDTH'((elem_base + config_in*elements_per_port) * stride_value);
+            // size_d[config_in]   = SIZE_WIDTH'(port_elements * ((port_elements > 1) ? stride_value : element_bytes_d));
+            size_d[config_in]   = SIZE_WIDTH'(port_elements * ((port_elements > 1) ? port_stride : element_bytes_d));
+            // addr_d[config_in]   = instr_req.rs1_data + ADDR_WIDTH'((elem_base + config_in*elements_per_port) * stride_value);
+            addr_d[config_in]   = instr_req.rs1_data + ADDR_WIDTH'((elem_base + offset_elements) * stride_value);
             
             // $display("port=%d addr_d=%h offset_elements=%d remaining_elements=%d port_elements=%d",
                     //  config_in, addr_d[config_in], offset_elements,
@@ -152,6 +167,7 @@ import vpu_pkg::*;
             dma_active_q    <= 1'b0;
             pending_q       <= 1'b0;
             rw_q            <= 1'b0;
+            rr_q            <= 1'b0;
             eew_q           <= '0;
             element_bytes_q <= '0;
             data_q          <= '0;
@@ -169,6 +185,7 @@ import vpu_pkg::*;
             if (accept) begin
                 pending_q       <= 1'b1;
                 rw_q            <= instr_req.is_store;
+                rr_q            <= rr_d;
                 eew_q           <= eew_d;
                 element_bytes_q <= element_bytes_d;
                 data_q          <= data_i;
@@ -199,11 +216,15 @@ import vpu_pkg::*;
                 end
                 if (load_valid[port_i] && load_ready[port_i]) begin
                     if (element_bytes_q == 1)
-                        load_result_q[port_i*DATA_WIDTH + load_pos_q[port_i]*8 +: 8] <= load_data[port_i][7:0];
+                        // load_result_q[port_i*DATA_WIDTH + load_pos_q[port_i]*8 +: 8] <= load_data[port_i][7:0]; 
+                        load_result_q[lane_byte(port_i, load_pos_q[port_i], rr_q, element_bytes_q)*8 +: 8] <= load_data[port_i][7:0];
                     else if (element_bytes_q == 2)
-                        load_result_q[port_i*DATA_WIDTH + load_pos_q[port_i]*8 +: 16] <= load_data[port_i][15:0];
+                        // load_result_q[port_i*DATA_WIDTH + load_pos_q[port_i]*8 +: 16] <= load_data[port_i][15:0]; 
+                        load_result_q[lane_byte(port_i, load_pos_q[port_i], rr_q, element_bytes_q)*8 +: 16] <= load_data[port_i][15:0];
                     else if (element_bytes_q == 4)
-                        load_result_q[port_i*DATA_WIDTH + load_pos_q[port_i]*8 +: 32] <= load_data[port_i][31:0];
+                        // load_result_q[port_i*DATA_WIDTH + load_pos_q[port_i]*8 +: 32] <= load_data[port_i][31:0]; 
+                        load_result_q[lane_byte(port_i, load_pos_q[port_i], rr_q, element_bytes_q)*8 +: 32] <= load_data[port_i][31:0];
+
                     load_pos_q[port_i] <= load_pos_q[port_i] + element_bytes_q;
                 end
             end
@@ -216,14 +237,16 @@ import vpu_pkg::*;
         for (data_i_idx = 0; data_i_idx < PORTS; data_i_idx++) begin
             // store_data[data_i_idx] = '0;
             if (element_bytes_q == 1)
-                store_data[data_i_idx][7:0] = data_q[data_i_idx*DATA_WIDTH + store_pos_q[data_i_idx]*8 +: 8];
+                // store_data[data_i_idx][7:0] = data_q[data_i_idx*DATA_WIDTH + store_pos_q[data_i_idx]*8 +: 8]; 
+                store_data[data_i_idx][7:0] = data_q[lane_byte(data_i_idx, store_pos_q[data_i_idx], rr_q, element_bytes_q)*8 +: 8];
             else if (element_bytes_q == 2)
-                store_data[data_i_idx][15:0] = data_q[data_i_idx*DATA_WIDTH + store_pos_q[data_i_idx]*8 +: 16];
+                // store_data[data_i_idx][15:0] = data_q[data_i_idx*DATA_WIDTH + store_pos_q[data_i_idx]*8 +: 16]; 
+                store_data[data_i_idx][15:0] = data_q[lane_byte(data_i_idx, store_pos_q[data_i_idx], rr_q, element_bytes_q)*8 +: 16];
             else if (element_bytes_q == 4)
-                store_data[data_i_idx][31:0] = data_q[data_i_idx*DATA_WIDTH + store_pos_q[data_i_idx]*8 +: 32];
+                // store_data[data_i_idx][31:0] = data_q[data_i_idx*DATA_WIDTH + store_pos_q[data_i_idx]*8 +: 32]; 
+                store_data[data_i_idx][31:0] = data_q[lane_byte(data_i_idx, store_pos_q[data_i_idx], rr_q, element_bytes_q)*8 +: 32];
         end
-    end
-
+    end    
    // Load_ready/store_valid
     always_comb begin
         integer idx;
