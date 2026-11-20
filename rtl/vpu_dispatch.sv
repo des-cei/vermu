@@ -100,15 +100,17 @@ module vpu_dispatch
     assign fu_result[FU_VSLD]                    = fu_vsld.exe_wrapper_result;
 
     function automatic logic [FRAG_CNT_W-1:0] calc_total_frags(
+        input logic       is_mask,
         input vl_t        vl,
         input sew_e       veew,
         input logic [3:0] emul_val,
         input vec_instr_e vec_instr,
         input logic       vta
     );
-        int unsigned epf;       // elements per fragment
+        int unsigned epf;                                                // elements per fragment
         int unsigned tf;
         int unsigned max_frags;
+        logic        bitcount, is_mask2rd;
 
         epf = calc_epf(veew);
 
@@ -116,16 +118,28 @@ module vpu_dispatch
         if (max_frags == '0) max_frags = 1;
 
         // vl-agnostic instructions
-        if (vec_instr == VMVNRR_V) return FRAG_CNT_W'(max_frags);   // whole register move
-        if (vec_instr == VMV_XS)   return FRAG_CNT_W'(1);           // reads vs2[0] even with vl = 0
+        if (vec_instr == VMVNRR_V) return FRAG_CNT_W'(max_frags);       // whole register move
+        if (vec_instr == VMV_XS)   return FRAG_CNT_W'(1);               // reads vs2[0] even with vl = 0
 
-        // vl = 0: nothing is updated (tail included, vta ignored). A single empty
-        // fragment (elements = 0) is still dispatched so the slot completes and frees.
+        // vl = 0. Elements = 0. 
         if (vl == 0) return FRAG_CNT_W'(1);
 
-        if (epf == '0) epf = 1;                        // TODO: not real
-        tf        = (vl + epf - 1) / epf;
-        if (tf == 0) tf = 1;                           // Instructions with single fragment
+        if (epf == '0) epf = 1;                                         
+
+        bitcount = is_bitcount(is_mask, vec_instr);
+        is_mask2rd = (vec_instr == VCPOP_M) || (vec_instr == VFIRST_M);
+
+        if (bitcount) begin
+            if (is_mask2rd || !vta) tf = (vl + DW - 1) >> $clog2(DW);   // Bit-counting
+            else                    tf = FRAGS_PER_REG;
+        end else begin
+            case (veew)                                                 // SEW-counting
+                SEW_8:   tf = (vl + epf - 1) >> $clog2(DW /  8);
+                SEW_16:  tf = (vl + epf - 1) >> $clog2(DW / 16);
+                default: tf = (vl + epf - 1) >> $clog2(DW / 32);
+            endcase
+        end
+        if (tf == 0) tf = 1;                                            // Instructions with single fragment
 
 
         // $display(
@@ -139,9 +153,8 @@ module vpu_dispatch
         //     emul_val,
         //     VPU_N_IPU * emul_val
         // );
-
-        if (tf > max_frags) tf = max_frags;
-        if (vta) tf = max_frags;                // If vta, whole register to be processed
+        if (tf > max_frags)   tf = max_frags;
+        if (vta && !bitcount) tf = max_frags;                       // If vta, whole register to be processed
 
         // $display(
         //     "tf=%0d limit=%0d clamp=%0b",
@@ -154,34 +167,46 @@ module vpu_dispatch
     endfunction
 
     function automatic vl_t calc_elements_for_frag(
-        input vl_t             vl,
-        input sew_e            veew,
-        input vec_instr_e      instr,
+        input logic                  is_mask,
+        input vl_t                   vl,
+        input sew_e                  veew,
+        input vec_instr_e            instr,
         input logic [FRAG_CNT_W-1:0] frag
     );
         // TODO: add vstart consideration
-        vl_t epf;
-        vl_t consumed;
+        logic bitcount;
+        vl_t  epf;
+        vl_t  consumed;
        
         epf = calc_epf(veew);   // Max elements per fragment 
 
         if (epf == '0) epf = 1;
 
-        consumed = vl_t'(frag) * epf;
+        bitcount = is_bitcount(is_mask, instr); 
+        consumed    = bitcount ? vl_t'(frag * DW) : vl_t'(frag) * epf;
+
         if (instr == VMVNRR_V) 
             return epf;
-        else if ((instr == VMV_XS ) && frag == '0)
-            return 1;
-            // TODO same vmv_sx condition?
-        else if (instr == VMV_SX) begin
+        else if ((instr == VMV_XS ) && frag == '0) begin
+            return 1;       
+        end else if (instr == VMV_SX) begin
             if (frag == '0) return 1;
             else return 0;
-        end else if (consumed >= vl)
+        end else if (bitcount) begin
+            if (consumed >= vl) begin
+                return 0;
+            end else if (vl - consumed > DW) begin
+                return vl_t'(DW);
+            end else begin
+                return vl - consumed;
+            end
+        end else if (consumed >= vl) begin          // Already finished
             return '0;
-        else if (vl - consumed > epf)
+        end else if (vl - consumed > epf) begin     // Full DW capacity
             return epf;
-        else
+        end else begin                              // Remaining elements
             return vl - consumed;
+        end
     endfunction
 
     // Decode vlmul field to actual multiplier value 
@@ -220,36 +245,26 @@ module vpu_dispatch
                                      output logic [4:0]            vreg,
                                      output logic [ROW_W-1:0]      row,
                                      output logic [SEL_W-1:0]      sel);
-        logic [FRAG_CNT_W-1:0] n;
-        n    = frag_idx >> sh;
+        logic [FRAG_CNT_W-1:0] opnd_frag;
+        opnd_frag  = frag_idx >> sh;
 
-        vreg = base + 5'(n / FRAGS_PER_REG);
-        row  = ROW_W'(n % FRAGS_PER_REG);
+        vreg = base + 5'(opnd_frag / FRAGS_PER_REG);
+        row  = ROW_W'(opnd_frag % FRAGS_PER_REG);
         sel  = SEL_W'(frag_idx & FRAG_CNT_W'((1 << sh) - 1));
     endfunction
 
-    function automatic opnd_view_t calc_view(input slot_t s,
-                                            input logic [FRAG_CNT_W-1:0] frag_idx,
-                                            input logic [REG_OFF_W-1:0]  roffset,
-                                            input logic [ROW_W-1:0]      row);
+    function automatic opnd_view_t calc_view(input slot_t                 s,
+                                             input logic [FRAG_CNT_W-1:0] frag_idx,
+                                             input logic [REG_OFF_W-1:0]  roffset,
+                                             input logic [ROW_W-1:0]      row);
         opnd_view_t v;
         logic last = (s.next_frag == s.total_frags - 1);
 
-        // default: every operand walks the group in lockstep
         opnd_pos(s.vs1_base, s.decoded.sh_vs1, frag_idx, v.vs1, v.row_vs1, v.sel_vs1);
         opnd_pos(s.vs2_base, s.decoded.sh_vs2, frag_idx, v.vs2, v.row_vs2, v.sel_vs2);
-        opnd_pos(s.vd_base,  s.decoded.sh_vd,  frag_idx, v.vd,  v.row_vd,  v.sel_vd);
-        // v.vs1 = s.vs1_base + 5'(roffset);
-        // v.vs2 = s.vs2_base + 5'(roffset);
-        // v.vd  = s.vd_base  + 5'(roffset);
-        // v.row_vs1 = row;    
-        // v.row_vs2 = row;    
-        // v.row_vd  = row;    
+        opnd_pos(s.vd_base,  s.decoded.sh_vd,  frag_idx, v.vd,  v.row_vd,  v.sel_vd); 
 
         v.vd_we        = 1'b1;
-        // vd row index in vd space; a sliced (narrowing) row is complete after its last slice
-        // v.vd_frag      = s.next_frag;
-        // v.vd_frag_done = 1'b1;
         v.vd_frag      = frag_idx >> s.decoded.sh_vd;
         v.vd_frag_done = (v.sel_vd == SEL_W'((1 << s.decoded.sh_vd) - 1)) || last;
 
@@ -257,13 +272,30 @@ module vpu_dispatch
         if (s.decoded.is_reduction) begin
             // vd (EMUL=1) is written only while reading the first register of the vs2 group (roffset == 0),
             // on the same row being read.
-            v.vs1 = s.vs1_base;
-            v.vd  = s.vd_base;
-            v.row_vs1 = '0;
-            v.row_vd  = (roffset == '0) ? row : '0;
-            v.vd_we   = (roffset == '0);
+            v.vs1          = s.vs1_base;
+            v.vd           = s.vd_base;
+            v.row_vs1      = '0;
+            v.row_vd       = (roffset == '0) ? row : '0;
+            v.vd_we        = (roffset == '0);
             v.vd_frag      = '0;
             v.vd_frag_done = last;
+        end else if (s.decoded.is_mask) begin
+            // vs2 and v0 (vs1 port) are one register each.
+            automatic logic             bitcount;
+            automatic vl_t              elem_base;             
+            automatic logic [ROW_W-1:0] mrow;
+            
+            bitcount  = is_bitcount (s.decoded.is_mask, s.decoded.instr_enum);
+            elem_base = vl_t'(frag_idx) * calc_epf(s.decoded.eew);   
+            mrow      = (bitcount) ? ROW_W'(frag_idx)     : ROW_W'(elem_base / DW);  // TODO: div
+
+            v.vs1     = '0;          
+            v.row_vs1 = mrow;
+            v.sel_vs1 = '0;
+            v.vs2     = s.vs2_base;  
+            v.row_vs2 = mrow;
+            v.sel_vs2 = '0;
+            if (s.decoded.instr_enum inside {VCPOP_M, VFIRST_M}) v.vd_we = 1'b0;   // result is x[rd]
         end
         return v;
     endfunction
@@ -280,10 +312,10 @@ module vpu_dispatch
     always_comb begin
 
         localparam int unsigned LOG2_N_IPU      = $clog2(VPU_N_IPU);
-        localparam int unsigned LOG2_VREG_BYTES = $clog2(VPU_VLEN / 8);  // 4 for VLEN=128
+        localparam int unsigned LOG2_VREG_BYTES = $clog2(VPU_VLEN / 8);  
             
         for (int i = 0; i < MAX_INFLIGHT; i++) begin
-            // Reduction instr recerses fragment order. vd tail rows are written after being read as vs2
+            // Reduction instr inverts fragment order. vd tail rows are written after being read as vs2
             frag_idx[i]    = slot_q[i].decoded.is_reduction ?
                                 FRAG_CNT_W'(slot_q[i].total_frags - 1 - slot_q[i].next_frag) :
                                 slot_q[i].next_frag;
@@ -461,8 +493,11 @@ module vpu_dispatch
                 dispatch_last[i].vd_frag      = view[i].vd_frag;
                 dispatch_last[i].vd_frag_done = view[i].vd_frag_done;
                 dispatch_last[i].vd_we        = view[i].vd_we;
-                dispatch_last[i].elem_base    = vl_t'(frag_idx[i]) * calc_epf(esew);   // source element space
-                dispatch_last[i].elements     = calc_elements_for_frag(slot_q[i].decoded.vl, esew,
+                // dispatch_last[i].elem_base    = vl_t'(frag_idx[i]) * calc_epf(esew);   // source element space
+                dispatch_last[i].elem_base    = is_bitcount(slot_q[i].decoded.is_mask, slot_q[i].decoded.instr_enum)
+                                                            ? vl_t'(frag_idx[i]) * vl_t'(DW)       // bit space
+                                                            : vl_t'(frag_idx[i]) * calc_epf(esew); // element space
+                dispatch_last[i].elements     = calc_elements_for_frag(slot_q[i].decoded.is_mask, slot_q[i].decoded.vl, esew,
                                                 slot_q[i].decoded.instr_enum, frag_idx[i]);
                 dispatch_last[i].dispatch_raddr1 = '0;
 
@@ -500,7 +535,7 @@ module vpu_dispatch
         // Route to target FU by instruction type
         if (disp_decoded_i.is_load || disp_decoded_i.is_store)
             new_fu_id = 2'(FU_VLSU);
-        else if (disp_decoded_i.is_permutation || disp_decoded_i.is_reduction)
+        else if (disp_decoded_i.is_permutation || disp_decoded_i.is_reduction || disp_decoded_i.is_mask)
             new_fu_id = 2'(FU_VSLD);
         else
             new_fu_id = 2'(FU_VALU);   // arith, reductions, mask ops
@@ -575,20 +610,17 @@ module vpu_dispatch
             logic [3:0] lv, lv_vd;
             sew_e veew;
 
-            lv   = vlmul_to_val(disp_decoded_i.emul, disp_issue_i.instr_issue.req.instr[17:15], (disp_decoded_i.instr_enum == VMVNRR_V)); // Considers CSRs?
+            lv   = vlmul_to_val(disp_decoded_i.emul, disp_issue_i.instr_issue.req.instr[17:15], (disp_decoded_i.instr_enum == VMVNRR_V)); 
             lv_vd = vlmul_to_val(disp_decoded_i.emul_vd, disp_issue_i.instr_issue.req.instr[17:15], (disp_decoded_i.instr_enum == VMVNRR_V));
             veew = disp_decoded_i.eew;
 
             slot_d[new_fu_id].valid          = 1'b1;
-            // slot_d[new_fu_id].vd_base        = disp_decoded_i.vd;
             slot_d[new_fu_id].vd_base        = (disp_decoded_i.major_opcode == OPCODE_STORE) ? disp_decoded_i.vs3 : disp_decoded_i.vd;
             slot_d[new_fu_id].vs1_base       = disp_decoded_i.vs1;
             slot_d[new_fu_id].vs2_base       = disp_decoded_i.vs2;
-            // slot_d[new_fu_id].rs1_base       = disp_decoded_i.rs1_data;
-            // slot_d[new_fu_id].emul_val       = lv;
             slot_d[new_fu_id].emul_vd_val    = lv_vd;
             slot_d[new_fu_id].total_frags    = calc_total_frags(
-                                                   disp_decoded_i.vl, veew, lv, disp_decoded_i.instr_enum, disp_decoded_i.vtype.vta);
+                                                   disp_decoded_i.is_mask, disp_decoded_i.vl, veew, lv, disp_decoded_i.instr_enum, disp_decoded_i.vtype.vta);
             slot_d[new_fu_id].uses_vs1       = disp_decoded_i.uses_vs1;
             slot_d[new_fu_id].uses_vs2       = disp_decoded_i.uses_vs2;
             slot_d[new_fu_id].uses_vd_src    = disp_decoded_i.uses_vd_src;
@@ -597,7 +629,6 @@ module vpu_dispatch
             slot_d[new_fu_id].hart_id        = disp_issue_i.instr_issue.req.hartid;
             slot_d[new_fu_id].x_id           = disp_issue_i.instr_issue.req.id;
             slot_d[new_fu_id].decoded        = disp_decoded_i;
-            // if (disp_decoded_i.instr_enum == VMV_XS || disp_decoded_i.instr_enum == VMV_SX) slot_d[new_fu_id].decoded.vl = 1;
             slot_d[new_fu_id].issue_meta     = disp_issue_i.instr_issue;
         end
 
@@ -633,14 +664,12 @@ module vpu_dispatch
             for (int j = 0; j < MAX_INFLIGHT; j++) begin
                 if (result_pending_q[i] && slot_q[j].valid &&
                     id_is_older( slot_q[j].x_id, result_pending_data_q[i].issue_exec_o.req.id))
-                    // (slot_q[j].x_id < result_pending_data_q[i].issue_exec_o.req.id))
                     result_blocked[i] = 1'b1;
             end
 
             if (result_pending_q[i] && !result_blocked[i] &&
                 ((selected_result < 0) ||
                 id_is_older( result_pending_data_q[i].issue_exec_o.req.id, selected_result_id ))) begin
-                //  (result_pending_data_q[i].issue_exec_o.req.id < selected_result_id))) begin
                 selected_result    = i;
                 selected_result_id = result_pending_data_q[i].issue_exec_o.req.id;
             end
@@ -649,7 +678,7 @@ module vpu_dispatch
         if (selected_result >= 0) begin
             x_fifo_res_o = result_pending_data_q[selected_result];
 
-            // Keep valid asserted until the downstream result FIFO accepts it.
+            // Keep valid asserted until the result FIFO accepts it.
             if (!x_fifo_res_full_i && x_fifo_res_o.result_valid_exec_o)
                 result_pending_d[selected_result] = 1'b0;
         end

@@ -12,23 +12,24 @@ package tb_vpu_pkg;
     localparam logic [1:0] MOP_IDX_ORD   = 2'b11;
 
     // OP-V funct6, integer (OPI*) group
-    localparam logic [5:0] F6_VADD   = 6'b000000;
-    localparam logic [5:0] F6_VSUB   = 6'b000010;
-    localparam logic [5:0] F6_VRSUB  = 6'b000011;
-    localparam logic [5:0] F6_VMINU  = 6'b000100;
-    localparam logic [5:0] F6_VMIN   = 6'b000101;
-    localparam logic [5:0] F6_VMAXU  = 6'b000110;
-    localparam logic [5:0] F6_VMAX   = 6'b000111;
-    localparam logic [5:0] F6_VAND   = 6'b001001;
-    localparam logic [5:0] F6_VOR    = 6'b001010;
-    localparam logic [5:0] F6_VXOR   = 6'b001011;
-    localparam logic [5:0] F6_VMERGE = 6'b010111;      // vmerge (vm=0) / vmv.v.* (vm=1, vs2=0)
+    localparam logic [5:0] F6_VADD      = 6'b000000;
+    localparam logic [5:0] F6_VSUB      = 6'b000010;
+    localparam logic [5:0] F6_VRSUB     = 6'b000011;
+    localparam logic [5:0] F6_VMINU     = 6'b000100;
+    localparam logic [5:0] F6_VMIN      = 6'b000101;
+    localparam logic [5:0] F6_VMAXU     = 6'b000110;
+    localparam logic [5:0] F6_VMAX      = 6'b000111;
+    localparam logic [5:0] F6_VAND      = 6'b001001;
+    localparam logic [5:0] F6_VOR       = 6'b001010;
+    localparam logic [5:0] F6_VXOR      = 6'b001011;
+    localparam logic [5:0] F6_VMERGE    = 6'b010111;   // vmerge (vm=0) / vmv.v.* (vm=1, vs2=0)
     localparam logic [5:0] F6_VWXUNARY0 = 6'b010000;   // vmv.x.s (OPMVV, vs1=0)
     localparam logic [5:0] F6_VRXUNARY0 = 6'b010000;   // vmv.s.x (OPMVX, vs2=0)
-    localparam logic [5:0] F6_VSMUL  = 6'b100111;      // vsmul (OPIVV/OPIVX) / vmv<nr>r.v (OPIVI, vm=1)
-    localparam logic [5:0] F6_VSLL   = 6'b100101;
-    localparam logic [5:0] F6_VSRL   = 6'b101000;
-    localparam logic [5:0] F6_VSRA   = 6'b101001;
+    localparam logic [5:0] F6_VMUNARY0  = 6'b010100;   // vmsbf/vmsof/vmsif/viota/vid (OPMVV)
+    localparam logic [5:0] F6_VSMUL     = 6'b100111;   // vsmul (OPIVV/OPIVX) / vmv<nr>r.v (OPIVI, vm=1)
+    localparam logic [5:0] F6_VSLL      = 6'b100101;
+    localparam logic [5:0] F6_VSRL      = 6'b101000;
+    localparam logic [5:0] F6_VSRA      = 6'b101001;
 
     // OP-V funct6, single-width integer reductions (OPMVV group)
     localparam logic [5:0] F6_VREDSUM  = 6'b000000;
@@ -159,9 +160,7 @@ package tb_vpu_pkg;
         return (vlen * vtb_lmul_x8(lmul_log2)) / (8 * sew);
     endfunction
 
-    // vl returned by vsetvl{i} for a given AVL. The spec fixes vl = AVL if AVL <= VLMAX
-    // and vl = VLMAX if AVL >= 2*VLMAX; in between any ceil(AVL/2) <= vl <= VLMAX is legal
-    // (implementation-defined, deterministic). Mirrors the DUT choice: ceil(AVL/2).
+    // vl returned by vsetvl{i} for a given AVL. 
     function automatic int vtb_expected_vl(input int unsigned avl, input int vlmax);
         if (avl <= vlmax)          return avl;
         else if (avl >= 2 * vlmax) return vlmax;
@@ -214,8 +213,7 @@ package tb_vpu_pkg;
     endfunction
 
     // One step of a widening integer reduction (RVV 14.2): acc (2*SEW) + ext(elem) (SEW),
-    // result truncated to 2*SEW. vwredsum sign-extends elem, vwredsumu zero-extends it.
-    // 'sew' is the narrow SEW (8 or 16).
+    // result truncated to 2*SEW.
     function automatic logic [31:0] vtb_wred_step(input rvv_instr_pkg::vec_instr_e instr,
                                                   input logic [31:0] acc,
                                                   input logic [31:0] elem,
@@ -777,6 +775,74 @@ package tb_vpu_pkg;
             rvv_instr_pkg::VMV_SX: return vtb_vmv_sx(dst, src);
             default: $fatal(1, "vtb_enc_scalar_move: instruction %s not supported", instr.name());
         endcase
+    endfunction
+
+    // ---------------------------------------------------------------------------
+    // Mask unary ops (OPMVV, the operation is selected by the vs1 field)
+    // ---------------------------------------------------------------------------
+
+    // VWXUNARY0 vs1 codes
+    localparam logic [4:0] VS1_VCPOP  = 5'b10000;
+    localparam logic [4:0] VS1_VFIRST = 5'b10001;
+    // VMUNARY0 vs1 codes
+    localparam logic [4:0] VS1_VMSBF  = 5'b00001;
+    localparam logic [4:0] VS1_VMSOF  = 5'b00010;
+    localparam logic [4:0] VS1_VMSIF  = 5'b00011;
+    localparam logic [4:0] VS1_VIOTA  = 5'b10000;
+    localparam logic [4:0] VS1_VID    = 5'b10001;
+
+    // vcpop.m rd, vs2 / vfirst.m rd, vs2           : 'dst' is rd
+    // vmsbf.m / vmsif.m / vmsof.m / viota.m vd, vs2 : 'dst' is vd
+    // vid.v vd                                      : vs2 must be 0 (nonzero is reserved)
+    function automatic logic [31:0] vtb_enc_munary(
+        input rvv_instr_pkg::vec_instr_e instr,
+        input logic [4:0] dst,
+        input logic [4:0] vs2,
+        input logic       vm = 1'b1
+    );
+        case (instr)
+            rvv_instr_pkg::VCPOP_M:  return vtb_opv(F6_VWXUNARY0, vm, vs2, VS1_VCPOP,  FMT_OPMVV_CSRRS, dst);
+            rvv_instr_pkg::VFIRST_M: return vtb_opv(F6_VWXUNARY0, vm, vs2, VS1_VFIRST, FMT_OPMVV_CSRRS, dst);
+            rvv_instr_pkg::VMSBF_M:  return vtb_opv(F6_VMUNARY0,  vm, vs2, VS1_VMSBF,  FMT_OPMVV_CSRRS, dst);
+            rvv_instr_pkg::VMSOF_M:  return vtb_opv(F6_VMUNARY0,  vm, vs2, VS1_VMSOF,  FMT_OPMVV_CSRRS, dst);
+            rvv_instr_pkg::VMSIF_M:  return vtb_opv(F6_VMUNARY0,  vm, vs2, VS1_VMSIF,  FMT_OPMVV_CSRRS, dst);
+            rvv_instr_pkg::VIOTA_M:  return vtb_opv(F6_VMUNARY0,  vm, vs2, VS1_VIOTA,  FMT_OPMVV_CSRRS, dst);
+            rvv_instr_pkg::VID_V:    return vtb_opv(F6_VMUNARY0,  vm, vs2, VS1_VID,    FMT_OPMVV_CSRRS, dst);
+            default: $fatal(1, "vtb_enc_munary: instruction %s not supported", instr.name());
+        endcase
+    endfunction
+
+    // Mask golden models. A mask register holds element i in bit i, whatever SEW/LMUL is.
+    // 'v0' is the mask operand, ignored when vm = 1; only elements below vl take part.
+    function automatic bit vtb_mask_active(input logic [VPU_VLEN-1:0] v0, input bit vm,
+                                           input int i);
+        return vm || v0[i];
+    endfunction
+
+    // vcpop.m: number of active set bits below vl
+    function automatic logic [31:0] vtb_mask_cpop(input logic [VPU_VLEN-1:0] src,
+                                                  input logic [VPU_VLEN-1:0] v0,
+                                                  input bit vm, input int vl);
+        logic [31:0] n = '0;
+        for (int i = 0; i < vl; i++)
+            if (vtb_mask_active(v0, vm, i) && src[i]) n++;
+        return n;
+    endfunction
+
+    // vfirst.m: index of the lowest active set bit below vl, -1 if none
+    function automatic logic [31:0] vtb_mask_first(input logic [VPU_VLEN-1:0] src,
+                                                   input logic [VPU_VLEN-1:0] v0,
+                                                   input bit vm, input int vl);
+        for (int i = 0; i < vl; i++)
+            if (vtb_mask_active(v0, vm, i) && src[i]) return 32'(i);
+        return 32'hFFFF_FFFF;
+    endfunction
+
+    // viota.m element 'idx' (active): active set bits strictly below idx, truncated to SEW
+    function automatic logic [31:0] vtb_iota_elem(input logic [VPU_VLEN-1:0] src,
+                                                  input logic [VPU_VLEN-1:0] v0,
+                                                  input bit vm, input int idx, input int sew);
+        return vtb_trunc(vtb_mask_cpop(src, v0, vm, idx), sew);
     endfunction
 
 endpackage

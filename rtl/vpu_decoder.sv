@@ -464,70 +464,67 @@ import rvv_instr_pkg::*;
                     decoded_req_o.operation    = OP_VWREDSUM;
                 end
 
-                // Mask-register logical
+                // Mask-register logical     
                 VMAND_MM: begin
-                    decoded_req_o.is_arith  = 1'b1;
+                    decoded_req_o.is_mask  = 1'b1;
                     decoded_req_o.operation = OP_VMAND;
                 end
                 VMNAND_MM: begin
-                    decoded_req_o.is_arith  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VMNAND;
                 end
                 VMANDNOT_MM: begin
-                    decoded_req_o.is_arith  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VMANDNOT;
+                end
+                VMXOR_MM: begin
+                    decoded_req_o.is_mask   = 1'b1;
+                    decoded_req_o.operation = OP_VMXOR;
                 end
                 VMOR_MM: begin
                     decoded_req_o.is_arith  = 1'b1;
                     decoded_req_o.operation = OP_VMOR;
                 end
                 VMNOR_MM: begin
-                    decoded_req_o.is_arith  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VMNOR;
                 end
                 VMORNOT_MM: begin
-                    decoded_req_o.is_arith  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VMORNOT;
                 end
-                VMXOR_MM: begin
-                    decoded_req_o.is_arith  = 1'b1;
-                    decoded_req_o.operation = OP_VMXOR;
-                end
                 VMXNOR_MM: begin
-                    decoded_req_o.is_arith  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VMXNOR;
                 end
 
                 // Mask population / iota / element-index / first-set
                 VCPOP_M: begin
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VCPOP;
                 end
                 VFIRST_M: begin
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VFIRST;
                 end
                 VMSBF_M: begin
-                    // decoded_req_o.uses_vs2  = 1'b1;
-                    // decoded_req_o.uses_vs1  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VMSBF;
                 end
                 VMSIF_M: begin
-                    // decoded_req_o.uses_vs2  = 1'b1;
-                    // decoded_req_o.uses_vs1  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VMSIF;
                 end
                 VMSOF_M: begin
-                    // decoded_req_o.uses_vs2  = 1'b1;
-                    // decoded_req_o.uses_vs1  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VMSOF;
                 end
                 VIOTA_M: begin
-                    // decoded_req_o.uses_vs2  = 1'b1;
-                    // decoded_req_o.uses_vs1  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VIOTA;
                 end
                 VID_V: begin
-                    // decoded_req_o.uses_vs2  = 1'b1;
-                    // decoded_req_o.uses_vs1  = 1'b1;
+                    decoded_req_o.is_mask   = 1'b1;
                     decoded_req_o.operation = OP_VID;
                 end
 
@@ -587,61 +584,26 @@ import rvv_instr_pkg::*;
                 VLE8_V, VLE16_V, VLE32_V: begin
                     decoded_req_o.is_load  = 1'b1;
                     decoded_req_o.operation = OP_VLE;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.umop     = instr_req_i.instr_issue.req.instr[24:20];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vd       = instr_req_i.instr_issue.req.instr[11:7];
                 end
                 VLM_V: begin
                     decoded_req_o.is_load  = 1'b1;
                     decoded_req_o.operation = OP_VLM;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.umop     = instr_req_i.instr_issue.req.instr[24:20];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vd       = instr_req_i.instr_issue.req.instr[11:7];
                 end
                 // Unit-stride fault-only-first
                 VLE8FF_V, VLE16FF_V, VLE32FF_V: begin
                     decoded_req_o.is_load  = 1'b1;
                     decoded_req_o.operation = OP_VLEFF;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.umop     = instr_req_i.instr_issue.req.instr[24:20];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vd       = instr_req_i.instr_issue.req.instr[11:7];
                 end
                 // Strided
                 VLSE8_V, VLSE16_V, VLSE32_V: begin
                     decoded_req_o.is_load  = 1'b1;
                     decoded_req_o.operation = OP_VLSE;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.rs2_data = instr_req_i.instr_issue.register.rs[1];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vd       = instr_req_i.instr_issue.req.instr[11:7];
                 end
                 // Indexed (unordered + ordered share same op)
                 VLUXEI8_V, VLUXEI16_V, VLUXEI32_V,
                 VLOXEI8_V, VLOXEI16_V, VLOXEI32_V: begin
                     decoded_req_o.is_load  = 1'b1;
                     decoded_req_o.operation = OP_VLXE;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.vs2      = instr_req_i.instr_issue.req.instr[24:20];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vd       = instr_req_i.instr_issue.req.instr[11:7];
                 end
                 // Whole-register loads
                 VL1RE8_V,  VL1RE16_V,  VL1RE32_V,
@@ -650,13 +612,6 @@ import rvv_instr_pkg::*;
                 VL8RE8_V,  VL8RE16_V,  VL8RE32_V: begin
                     decoded_req_o.is_load  = 1'b1;
                     decoded_req_o.operation = OP_LRE;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.umop     = instr_req_i.instr_issue.req.instr[24:20];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vd       = instr_req_i.instr_issue.req.instr[11:7];
                 end
 
                 //////////////
@@ -667,50 +622,22 @@ import rvv_instr_pkg::*;
                 VSE8_V, VSE16_V, VSE32_V: begin
                     decoded_req_o.is_store = 1'b1;
                     decoded_req_o.operation = OP_VSE;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.umop     = instr_req_i.instr_issue.req.instr[24:20];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vs3      = instr_req_i.instr_issue.req.instr[11:7];
                 end
                 // Strided
                 VSSE8_V, VSSE16_V, VSSE32_V: begin
                     decoded_req_o.is_store = 1'b1;
                     decoded_req_o.operation = OP_VSSE;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.rs2_data = instr_req_i.instr_issue.register.rs[1];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vs3      = instr_req_i.instr_issue.req.instr[11:7];
                 end
                 // Indexed (unordered + ordered share same op)
                 VSUXEI8_V, VSUXEI16_V, VSUXEI32_V,
                 VSOXEI8_V, VSOXEI16_V, VSOXEI32_V: begin
                     decoded_req_o.is_store = 1'b1;
                     decoded_req_o.operation = OP_VSXE;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.vs2      = instr_req_i.instr_issue.req.instr[24:20];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vs3      = instr_req_i.instr_issue.req.instr[11:7];
                 end
                 // Whole-register stores
                 VS1R_V, VS2R_V, VS4R_V, VS8R_V: begin
                     decoded_req_o.is_store = 1'b1;
                     decoded_req_o.operation = OP_VSR;
-                    // decoded_req_o.nf       = instr_req_i.instr_issue.req.instr[31:29];
-                    // decoded_req_o.mew      = instr_req_i.instr_issue.req.instr[28];
-                    // decoded_req_o.mop      = instr_req_i.instr_issue.req.instr[27:26];
-                    // decoded_req_o.umop     = instr_req_i.instr_issue.req.instr[24:20];
-                    // decoded_req_o.width    = instr_req_i.instr_issue.req.instr[14:12];
-                    // decoded_req_o.rs1_data = instr_req_i.instr_issue.register.rs[0];
-                    // decoded_req_o.vs3      = instr_req_i.instr_issue.req.instr[11:7];
                 end
 
                 default: ;           
@@ -727,6 +654,11 @@ import rvv_instr_pkg::*;
                         decoded_req_o.vd            = instr_req_i.instr_issue.req.instr[11:7];
                         decoded_req_o.uses_vs1 = 1'b1;
                         decoded_req_o.uses_vs2 = 1'b1;
+                        if (decoded_req_o.is_mask) begin
+                            decoded_req_o.vs1      = '0;
+                            decoded_req_o.uses_vs1 = !decoded_req_o.vm;
+                            decoded_req_o.uses_vs2 = (decoded_req_o.instr_enum != VID_V);
+                        end
                     end
                     FMT_OPIVX, FMT_OPMVX_CSRRSI: begin
                         decoded_req_o.funct6        = instr_req_i.instr_issue.req.instr[31:26];                   
@@ -758,8 +690,6 @@ import rvv_instr_pkg::*;
                 VMACC_VV, VMACC_VX, VNMSAC_VV, VNMSAC_VX,
                 VWMACCU_VV, VWMACCU_VX, VWMACC_VV, VWMACC_VX
                 };
-
-                // decoded_req_o.emul = vtype_i.vlmul;     // TODO: modify for widen/narrow
 
             end
             else if (decoded_req_o.major_opcode == OPCODE_STORE) begin                                        //is_store
@@ -863,30 +793,14 @@ import rvv_instr_pkg::*;
                                                                 (decoded_req_o.instr_enum == VWREDSUM_VS);
         decoded_req_o.vs1_sext =  decoded_req_o.operation inside {OP_VWADD, OP_VWSUB, OP_VWMUL, OP_VWMACC, OP_VWMACCSU};
 
-        // Illegal EEW/EMUL and register group overlap
-        // if (!decoded_req_o.is_reduction && !decoded_req_o.is_store) begin
-        //     if (decoded_req_o.uses_vs2)
-        //         ew_overlap |= ew_overlap_illegal(decoded_req_o.vd, decoded_req_o.eew_vd,  decoded_req_o.emul_vd,
-        //                                          decoded_req_o.vs2, decoded_req_o.eew_vs2, decoded_req_o.emul_vs2);
-        //     if (decoded_req_o.uses_vs1)
-        //         ew_overlap |= ew_overlap_illegal(decoded_req_o.vd, decoded_req_o.eew_vd,  decoded_req_o.emul_vd,
-        //                                          decoded_req_o.vs1, decoded_req_o.eew_vs1, decoded_req_o.emul_vs1);
-        // end
-        // decoded_req_o.ew_illegal = ((decoded_req_o.vd_wide || decoded_req_o.vs2_wide) && dbl_sew_ill) ||
-        //                            ((decoded_req_o.vd_wide || decoded_req_o.vs2_wide) && !decoded_req_o.is_reduction && dbl_lmul_ill) ||
-        //                            ew_overlap;
-
-        // assert property (@(posedge clk_i) req_valid_i |-> !decoded_req_o.ew_illegal)
-        //     else $error("Illegal EEW/EMUL or register group overlap: instr_enum=%0d", instr_req_i.vec_instr);
-
     end : decoder
 
     assign dec_resp_valid_o = req_valid_i;
 
 `ifndef SYNTHESIS
-assert property (@(posedge clk_i) req_valid_i |->
-    (decoded_req_o.operation != OP_NONE || instr_req_i.vec_instr == INSTR_NONE))
-    else $error("Unrecognized instr_enum: %0d", instr_req_i.vec_instr);
+    assert property (@(posedge clk_i) req_valid_i |->
+        (decoded_req_o.operation != OP_NONE || instr_req_i.vec_instr == INSTR_NONE))
+        else $error("Unrecognized instr_enum: %0d", instr_req_i.vec_instr);
 `endif
     
 endmodule: vpu_decoder

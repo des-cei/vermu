@@ -20,7 +20,6 @@ module vpu_vregfile
     if_xif_exe.register_file if_monitor_vsld
 );
 
-    // logic [NRVREG-1:0][VPU_VLEN-1:0] vreg;
     localparam int unsigned NUM_FRAGS  = VPU_VLEN / (VPU_N_IPU * ELEN);
 
     logic [NRVREG-1:0][NUM_FRAGS-1:0][VPU_N_IPU*ELEN-1:0] vreg;
@@ -89,7 +88,7 @@ module vpu_vregfile
         int global_element;
 
         mask = '0;
-        sew_bits = get_eew_bits(eew_op);                //TODO: eew_op/SEW
+        sew_bits = get_eew_bits(eew_op);                
         bytes_per_element = sew_bits / 8;
         elements_per_fragment = (VPU_N_IPU * ELEN) / sew_bits;
         // fragment_start = fragment * elements_per_fragment;
@@ -127,42 +126,61 @@ module vpu_vregfile
         input vpu_decoded_t       req,
         input dw_t                result_data,
         input dw_t                old_vd,
-        input dispatch_sideband_t f            // result (destination) view
+        input dispatch_sideband_t frag_int           
     );
-        dw_t  merged = old_vd;
-        int   bpe    = get_eew_bits(req.eew_vd) / 8;   // (EEW for loads, as now)
-        int   epf    = DW / (bpe * 8);
-        vl_t  row_g0 = (f.elem_base / epf) * epf;          // global idx of element 0 in this row
-        vl_t  vl_eff = req.is_reduction ? vl_t'(1) : req.vl;
-        vl_t  g;
+        
         logic in_step, active;
+        logic bitcount    = is_bitcount(req.is_mask, req.instr_enum);
+        dw_t  merged      = old_vd;
+        int   bpe         = get_eew_bits(req.eew_vd) / 8;              // EEW for loads
+        int   epf         = bitcount ? DW : DW / (bpe * 8);
+        vl_t  row_g0      = (frag_int.elem_base / epf) * epf;          // global idx of element 0 in this row
+        vl_t  vl_eff      = req.is_reduction ? vl_t'(1) : req.vl;
+        vl_t  g;
 
 // `ifndef SYNTHESIS
 //         $display("[%0t] merge_write_data: eew=%0d bpe=%0d epf=%0d elem_base=%0d elements=%0d row_g0=%0d vl=%0d vl_eff=%0d vstart=%0d is_red=%0b vm=%0b vta=%0b vma=%0b",
-//                  $time, get_eew_bits(req.eew), bpe, epf, f.elem_base, f.elements, row_g0,
+//                  $time, get_eew_bits(req.eew), bpe, epf, frag_int.elem_base, frag_int.elements, row_g0,
 //                  req.vl, vl_eff, req.vstart, req.is_reduction, req.vm, req.vtype.vta, req.vtype.vma);
 // `endif
 
-        // vstart >= vl (e.g. vl = 0): no element is updated, tail included
+        // vstart >= vl: no element updated, tail included
         if ((req.vstart >= req.vl) && (req.instr_enum != VMVNRR_V) && (req.instr_enum != VMV_XS))
             return old_vd;
-
-        for (int b = 0; b < DW/8; b++) begin
-            g       = row_g0 + vl_t'(b / bpe);
-            in_step = (g >= f.elem_base) && (g < f.elem_base + f.elements);
-// `ifndef SYNTHESIS
-//             $display("[%0t]   b=%0d g=%0d in_step=%0b", $time, b, g, in_step);
-// `endif
-            if (g < req.vstart) begin
-                ;                                                               // prestart: undisturbed
-            end else if ((g >= vl_eff) && (req.instr_enum != VMVNRR_V)) begin 
-                if (req.vtype.vta) merged[8*b +: 8] = 8'hFF;                    // tail
-            end else if (in_step) begin                                         // body of THIS step
-                active = req.vm || req.is_reduction || vreg[0][g / DW][g % DW];
-                if (active)                merged[8*b +: 8] = result_data[8*b +: 8];
-                else if (req.vtype.vma)    merged[8*b +: 8] = 8'hFF;
+        // Bit operation writing
+        if (bitcount) begin
+            for (int i = 0; i < DW; i++) begin
+                g       = row_g0 + vl_t'(i);
+                in_step = (g >= frag_int.elem_base) && (g < frag_int.elem_base + frag_int.elements);
+                if (g < req.vstart) begin ;                                         // prestart: undisturbed
+                end else if (g >= vl_eff) begin 
+                    if (req.vtype.vta) merged[1] = 1'b1;                            // tail
+                end else if (in_step) begin                                         // body of this step
+                    active = req.vm || vreg[0][g / DW][g % DW];
+                    if (active)             merged[i] = result_data[i];
+                    else if (req.vtype.vma) merged[i] = 1'b1;
+                end
+                // else: body element owned by another step (narrowing half-row) 
             end
-            // else: body element owned by another step (narrowing half-row) -> keep
+        end else begin
+            // Element writing
+            for (int b = 0; b < DW/8; b++) begin
+                g       = row_g0 + vl_t'(b / bpe);
+                in_step = (g >= frag_int.elem_base) && (g < frag_int.elem_base + frag_int.elements);
+    // `ifndef SYNTHESIS
+    //             $display("[%0t]   b=%0d g=%0d in_step=%0b", $time, b, g, in_step);
+    // `endif
+                if (g < req.vstart) begin
+                    ;                                                               // prestart: undisturbed
+                end else if ((g >= vl_eff) && (req.instr_enum != VMVNRR_V)) begin 
+                    if (req.vtype.vta) merged[8*b +: 8] = 8'hFF;                    // tail
+                end else if (in_step) begin                                         // body of this step
+                    active = req.vm || req.is_reduction || vreg[0][g / DW][g % DW];
+                    if (active)                merged[8*b +: 8] = result_data[8*b +: 8];
+                    else if (req.vtype.vma)    merged[8*b +: 8] = 8'hFF;
+                end
+                // else: body element owned by another step (narrowing half-row) 
+            end 
         end
         return merged;
     endfunction
@@ -176,21 +194,19 @@ module vpu_vregfile
             // $display("unit %0h", fu);
             if (raddr1[fu] < NRVREG) begin
                 rdata1_o[fu] = vreg[raddr1[fu]][issue_frag[fu].row_vs1];
-                if (!decoded_req[fu].is_reduction)
-                    // rdata1_o[fu] = vreg[raddr1[fu]][issue_frag[fu].row_vs1] &
+                if (!decoded_req[fu].is_reduction && !decoded_req[fu].is_mask)
                     rdata1_o[fu] = row_slice(vreg[raddr1[fu]][issue_frag[fu].row_vs1],
                                                 decoded_req[fu].sh_vs1, issue_frag[fu].sel_vs1) &
                                     active_elements_mask(decoded_req[fu], decoded_req[fu].eew_vs1, issue_frag[fu].elem_base, issue_frag[fu].elements);
             end
             if (raddr2[fu] < NRVREG) begin
-                // rdata2_o[fu] = vreg[raddr2[fu]][issue_frag[fu].row_vs2] &
                 rdata2_o[fu] = row_slice(vreg[raddr2[fu]][issue_frag[fu].row_vs2],
-                                            decoded_req[fu].sh_vs2, issue_frag[fu].sel_vs2) &
-                                active_elements_mask(decoded_req[fu], decoded_req[fu].eew_vs2, issue_frag[fu].elem_base, issue_frag[fu].elements);
+                                        decoded_req[fu].sh_vs2, issue_frag[fu].sel_vs2); 
+                if (!decoded_req[fu].is_mask)
+                    rdata2_o[fu] &= active_elements_mask(decoded_req[fu], decoded_req[fu].eew_vs2, issue_frag[fu].elem_base, issue_frag[fu].elements);
                 // $display("[%0t] vreg_data[2]: %h", $time, vreg[raddr2[2]][issue_frag[2].row_vs2]);
             end
             if (vd[fu] < NRVREG) begin
-                // vd is intentionally unmasked for undisturbed writeback policy.
                 rdata_vd_o[fu] = vreg[vd[fu]][issue_frag[fu].row_vd];
             end
         end
@@ -201,12 +217,9 @@ module vpu_vregfile
             vreg <= '{default: '0};
         end else begin
             for (int fu = 0; fu < 3; fu++) begin
-                // TODO: add && res_frag[fu].vd_we
                 if (rf_we[fu] && res_frag[fu].vd_we && !decoded_req[fu].is_store && (vd[fu] < NRVREG)) begin
                     vreg[vd[fu]][res_frag[fu].row_vd] <= merge_write_data(
-                        // fu,
                         decoded_req[fu],
-                        // wdata_i[fu],
                         wdata_i[fu] << (int'(res_frag[fu].sel_vd) * (DW >> decoded_req[fu].sh_vd)), 
                         vreg[vd[fu]][res_frag[fu].row_vd],
                         res_frag[fu]

@@ -2,13 +2,6 @@
 // Solderpad Hardware License, Version 2.1, see LICENSE.md for details.
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 // Ane Corral (ane.corral@upm.es)
-//
-// TODO: 
-//  - Activation of decoder with issue_valid (implement condition?)
-//  - Pending to implement the following instructions:
-//    vop.v, vwop, vnop, load/store segment (7.8)
-//  - Check validity of parameter dependant instructions (Done example: vmv1r.v, vmv2r.v, etc.)
-//  - Check validity of SEW/EEW/LMUL conditions (specially in wide/narrow instructions) ?
 
 module vpu_xif_decoder
 import rvv_instr_pkg::*;
@@ -80,7 +73,7 @@ import vpu_pkg::*;
     logic        uses_vs1;
     logic        uses_vs2;
     logic        uses_vs3;
-    logic        illegal_align, illegal_sew, illegal_overlap;
+    logic        illegal_align, illegal_sew, illegal_overlap, illegal_mask;
     logic        illegal_emul_vd;
     logic        illegal_emul_vs1;
     logic        illegal_emul_vs2;
@@ -127,7 +120,6 @@ import vpu_pkg::*;
         width           = '0;
         umop            = '0;
         
-        // Helpers
         uses_vd  = 1'b0;
         uses_vs1 = 1'b0;
         uses_vs2 = 1'b0;
@@ -150,7 +142,8 @@ import vpu_pkg::*;
         illegal_align   = 1'b0;
         illegal_sew     = 1'b0;
         illegal_overlap = 1'b0;
-          
+        illegal_mask    = 1'b0;
+
         vec_instr_o                  = INSTR_NONE;
         x_issue_resp_o.accept        = 1'b0;
         x_issue_resp_o.writeback     = 1'b0;
@@ -335,7 +328,7 @@ import vpu_pkg::*;
                                 6'b101101: begin vec_instr_o = VNSRA_WI;        x_issue_resp_o.accept = 1'b1; end
                                 6'b101110: begin vec_instr_o = VNCLIPU_WI;      x_issue_resp_o.accept = 1'b1; end
                                 6'b101111: begin vec_instr_o = VNCLIP_WI;       x_issue_resp_o.accept = 1'b1; end
-                                // vmv<nr>r.v: funct6 = 100111, vm=1, vs2=v0, simm5 encodes nr-1 (0→1reg, 1→2reg, 3→4reg, 7→8reg)
+                                // vmv<nr>r.v: funct6 = 100111, vm=1, vs2=v0, simm5 encodes nr-1 (0->1reg, 1->2reg, 3->4reg, 7->8reg)
                                 // These share funct6=100111 with vsmul but vm=1 AND funct3=OPIVI distinguishes them unambiguously
                                 // Zve32x only requires vmv1r; add vmv2r/vmv4r/vmv8r if your implementation supports them.
                                 6'b100111: begin
@@ -521,7 +514,7 @@ import vpu_pkg::*;
                                 x_issue_resp_o.register_read = {1'b0, 1'b1};
                                 unique case (umop)
                                     5'b00000: begin // Normal unit-stride 
-                                        unique case (width)     //Todo: make general vle. Then extract fields
+                                        unique case (width)     
                                             3'b000:  begin vec_instr_o = VLE8_V;  x_issue_resp_o.accept = 1'b1; end
                                             3'b101:  begin vec_instr_o = VLE16_V; x_issue_resp_o.accept = 1'b1; end
                                             3'b110:  begin vec_instr_o = VLE32_V; x_issue_resp_o.accept = 1'b1; end
@@ -536,7 +529,7 @@ import vpu_pkg::*;
                                     end
                                     5'b01000: begin // whole-register load
                                         if (vm) begin
-                                            unique case (nf)    //Todo: make general vlXreX. Then extract fields
+                                            unique case (nf)    
                                                 3'b000: begin 
                                                     unique case (width)
                                                         3'b000:  begin vec_instr_o = VL1RE8_V;  x_issue_resp_o.accept = 1'b1; end
@@ -574,7 +567,7 @@ import vpu_pkg::*;
                                         end                                          
                                     end
                                     5'b10000: begin  // unit-stride fault-only-first
-                                        unique case (width) //Todo: make general vleXff. Then extract fields
+                                        unique case (width)
                                             3'b000:  begin vec_instr_o = VLE8FF_V;  x_issue_resp_o.accept = 1'b1; end
                                             3'b101:  begin vec_instr_o = VLE16FF_V; x_issue_resp_o.accept = 1'b1; end
                                             3'b110:  begin vec_instr_o = VLE32FF_V; x_issue_resp_o.accept = 1'b1; end
@@ -588,7 +581,7 @@ import vpu_pkg::*;
                             // indexed-unordered
                             2'b01: begin
                                 x_issue_resp_o.register_read = {1'b0, 1'b1};
-                                unique case (width)             //Todo: make general vluxei. Then extract fields
+                                unique case (width)             
                                     3'b000:  begin vec_instr_o = VLUXEI8_V;  x_issue_resp_o.accept = 1'b1; end
                                     3'b101:  begin vec_instr_o = VLUXEI16_V; x_issue_resp_o.accept = 1'b1; end
                                     3'b110:  begin vec_instr_o = VLUXEI32_V; x_issue_resp_o.accept = 1'b1; end
@@ -599,7 +592,7 @@ import vpu_pkg::*;
                             // strided
                             2'b10: begin
                                 x_issue_resp_o.register_read = {1'b1, 1'b1};
-                                unique case (width)               //Todo: make general vlse. Then extract fields
+                                unique case (width)              
                                     3'b000:  begin vec_instr_o = VLSE8_V;  x_issue_resp_o.accept = 1'b1; end
                                     3'b101:  begin vec_instr_o = VLSE16_V; x_issue_resp_o.accept = 1'b1; end
                                     3'b110:  begin vec_instr_o = VLSE32_V; x_issue_resp_o.accept = 1'b1; end
@@ -610,7 +603,7 @@ import vpu_pkg::*;
                             // indexed-ordered
                             2'b11: begin
                                 x_issue_resp_o.register_read = {1'b0, 1'b1};
-                                unique case (width) //Todo: make general vloxei. Then extract fields
+                                unique case (width) 
                                     3'b000:  begin vec_instr_o = VLOXEI8_V;  x_issue_resp_o.accept = 1'b1; end
                                     3'b101:  begin vec_instr_o = VLOXEI16_V; x_issue_resp_o.accept = 1'b1; end
                                     3'b110:  begin vec_instr_o = VLOXEI32_V; x_issue_resp_o.accept = 1'b1; end
@@ -627,7 +620,7 @@ import vpu_pkg::*;
                 ///////////////////////////////////////////////////////////
                 // STORE-FP encoding space, repurposed for vector stores //
                 ///////////////////////////////////////////////////////////
-                // Todo: nf?
+                
                 OPCODE_STORE: begin
                     if (!mew) begin
 
@@ -638,7 +631,7 @@ import vpu_pkg::*;
                                 x_issue_resp_o.register_read = {1'b0, 1'b1};
                                 unique case (umop)
                                     5'b00000: begin 
-                                        unique case (width) //Todo: make general vse. Then extract fields
+                                        unique case (width) 
                                             3'b000:  begin vec_instr_o = VSE8_V;  x_issue_resp_o.accept = 1'b1; end
                                             3'b101:  begin vec_instr_o = VSE16_V; x_issue_resp_o.accept = 1'b1; end
                                             3'b110:  begin vec_instr_o = VSE32_V; x_issue_resp_o.accept = 1'b1; end
@@ -651,9 +644,9 @@ import vpu_pkg::*;
                                             x_issue_resp_o.accept = 1'b1;
                                         end
                                     end
-                                    5'b01000: begin // Todo: mew needs = 0?, 
+                                    5'b01000: begin // Todo: mew needs = 0? nf?
                                         if (vm) begin
-                                            unique case (nf)    //Todo: make general vsXr. Then extract fields
+                                            unique case (nf)   
                                                 3'b000: begin   vec_instr_o = VS1R_V; x_issue_resp_o.accept = 1'b1; end   
                                                 3'b001: begin   vec_instr_o = VS2R_V; x_issue_resp_o.accept = 1'b1; end  
                                                 3'b011: begin   vec_instr_o = VS4R_V; x_issue_resp_o.accept = 1'b1; end          
@@ -668,7 +661,7 @@ import vpu_pkg::*;
             
                             2'b01: begin // indexed-unordered
                                 x_issue_resp_o.register_read = {1'b0, 1'b1}; 
-                                unique case (width)             //Todo: make general vsuxei. Then extract fields
+                                unique case (width)             
                                     3'b000:  begin vec_instr_o = VSUXEI8_V;  x_issue_resp_o.accept = 1'b1; end
                                     3'b101:  begin vec_instr_o = VSUXEI16_V; x_issue_resp_o.accept = 1'b1; end
                                     3'b110:  begin vec_instr_o = VSUXEI32_V; x_issue_resp_o.accept = 1'b1; end
@@ -678,7 +671,7 @@ import vpu_pkg::*;
             
                             2'b10: begin // strided
                                 x_issue_resp_o.register_read = {1'b1, 1'b1}; 
-                                unique case (width)             //Todo: make general vsseX. Then extract fields
+                                unique case (width)           
                                     3'b000:  begin vec_instr_o = VSSE8_V;  x_issue_resp_o.accept = 1'b1; end
                                     3'b101:  begin vec_instr_o = VSSE16_V; x_issue_resp_o.accept = 1'b1; end
                                     3'b110:  begin vec_instr_o = VSSE32_V; x_issue_resp_o.accept = 1'b1; end
@@ -688,7 +681,7 @@ import vpu_pkg::*;
             
                             2'b11: begin // indexed-ordered
                                 x_issue_resp_o.register_read = {1'b0, 1'b1};
-                                unique case (width)             //Todo: make general vsoxeiX. Then extract fields
+                                unique case (width)    
                                     3'b000:  begin vec_instr_o = VSOXEI8_V;  x_issue_resp_o.accept = 1'b1; end
                                     3'b101:  begin vec_instr_o = VSOXEI16_V; x_issue_resp_o.accept = 1'b1; end
                                     3'b110:  begin vec_instr_o = VSOXEI32_V; x_issue_resp_o.accept = 1'b1; end
@@ -842,7 +835,7 @@ import vpu_pkg::*;
                         uses_vd  = 1'b1;
                         emul_vd  = vtype_i.vlmul;
                     end
-                    // vmv<nr>r.v: vd/vs2 aligned to nr (simm5[2:0] = nr-1), independent of LMUL
+                    // vmv<nr>r.v, independent of LMUL
                     VMVNRR_V: begin
                         uses_vd  = 1'b1;
                         uses_vs2 = 1'b1;
@@ -943,16 +936,20 @@ import vpu_pkg::*;
                     VID_V: begin
                         uses_vd  = 1'b1;
                         emul_vd   = vtype_i.vlmul;    
-                    end
-                    // VMV_XS: ignores LMUL and register groups (RVV 16.1), no reg check
-                    VMSBF_M, VMSOF_M, VMSIF_M: begin
-                        uses_vs2 = 1'b1;
-                        emul_vs2 = vtype_i.vlmul;
+                        illegal_mask = (vs2 != '0) || (!vm && vd == '0);
                     end
                     VIOTA_M: begin
                         uses_vd  = 1'b1;
                         emul_vd  = vtype_i.vlmul; 
+                        illegal_mask = ((vs2 >= vd) && (vs2 < vd + 5'(lmul_regs(vtype_i.vlmul)))) 
+                                       || (!vm && vd == '0);
                     end 
+                    // VMV_XS: ignores LMUL and register groups (RVV 16.1), no reg check
+                    VMSBF_M, VMSOF_M, VMSIF_M: begin
+                        uses_vs2 = 1'b1;
+                        emul_vs2 = vtype_i.vlmul;
+                        illegal_mask = (vd == vs2) || (!vm && vd == '0);
+                    end
                     // VZEXT_VF8
                     // VSEXT_VF8
                     // VZEXT_VF4
@@ -1099,11 +1096,11 @@ import vpu_pkg::*;
             illegal_overlap = (uses_vs1 && ew_overlap_illegal(vd, eew_vd, emul_vd, vs1, eew_vs1, emul_vs1)) ||
                           (uses_vs2 && ew_overlap_illegal(vd, eew_vd, emul_vd, vs2, eew_vs2, emul_vs2));
 
-            if (illegal_align || illegal_sew || illegal_overlap) begin
-                x_issue_resp_o.accept = 1'b0;
-                x_issue_resp_o.writeback = 1'b0;
+            if (illegal_align || illegal_sew || illegal_overlap || illegal_mask) begin
+                x_issue_resp_o.accept        = 1'b0;
+                x_issue_resp_o.writeback     = 1'b0;
                 x_issue_resp_o.register_read = '0;
-                vec_instr_o           = INSTR_NONE;
+                vec_instr_o                  = INSTR_NONE;
             end
         end
         

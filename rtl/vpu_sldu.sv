@@ -3,11 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 // Ane Corral (ane.corral@upm.es)
 
-// Future implementation should look for an optimized design that reuses 
-// operations if possible instead of a analysing particular instructions.
-// disp_decoded_i.is_permutation || disp_decoded_i.is_reduction ||
-//  disp_decoded_i.is_widening || disp_decoded_i.is_narrowing
-
 module vpu_sldu 
     import vpu_pkg::*; 
     import rvv_instr_pkg::*;
@@ -20,15 +15,15 @@ module vpu_sldu
     output dw_t  result_o,
     if_xif_exe.exe_unit if_exe_wrapper
 );
-    logic                  req_valid, is_last, result_valid;
-    logic [FRAG_CNT_W-1:0] elem_base;
-    logic [FRAG_CNT_W-1:0] next_frag;
-    vl_t                   iter_vl;
-    vec_instr_e            instr;
-    logic                  vm;
-    sew_e                  sew;
-    vl_t                   csr_vl, vstart;
-    logic                  is_reduction;
+    logic       req_valid, is_last, result_valid;
+    vl_t        elem_base;
+    vl_t        next_frag;
+    vl_t        iter_vl;
+    vec_instr_e instr;
+    logic       vm;
+    sew_e       sew;
+    vl_t        csr_vl, vstart;
+    logic       is_reduction, is_mask;
 
     assign req_valid    = if_exe_wrapper.wrapper_exe_instr_valid;
     assign is_last      = if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment.is_last; 
@@ -38,14 +33,13 @@ module vpu_sldu
     assign instr        = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.instr_enum;
     assign vm           = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.vm;
     assign is_reduction = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.is_reduction;
+    assign is_mask      = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.is_mask;
     assign sew          = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.vtype.vsew;
     assign csr_vl       = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.vl;
     assign vstart       = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.vstart;
 
     dw_t         op_s1;
     logic [31:0] scalar_val, result_data;
-
-    // Reduction accumulator
     logic [31:0] acc_q;
     logic        red_fire;
 
@@ -66,7 +60,7 @@ module vpu_sldu
                     scalar_val = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.rs1_data; 
                     
                 unique case (sew)
-                    SEW_8:   for (int i = 0; i < $bits(dw_t)/8; i++) op_s1[i*8 +: 8] = scalar_val[7:0];
+                    SEW_8:   for (int i = 0; i < $bits(dw_t)/8; i++)  op_s1[i*8 +: 8] = scalar_val[7:0];
                     SEW_16:  for (int i = 0; i < $bits(dw_t)/16; i++) op_s1[i*16 +: 16] = scalar_val[15:0];
                     default: for (int i = 0; i < $bits(dw_t)/32; i++) op_s1[i*32 +: 32] = scalar_val[31:0];
                 endcase
@@ -77,6 +71,43 @@ module vpu_sldu
             // FMT_OPCFG_CSRRCI
             default: op_s1 = op_s1_i;  // vmv.s.x ? 
         endcase
+    end
+
+    localparam int unsigned DW_B = DW / 8;              
+    localparam int unsigned DW_BITS = $clog2(DW);
+
+    dw_t                active_undr_mask_pol; // active under mask policy application: vs2 & (vm | v0)
+    dw_t                active_bit_vl;        // [iter_vl:0] bits set
+    vl_t                count_carried_q;      // count carried from the previous step
+    logic [31:0]        first_in;             // carried index, all ones while none found
+    logic               ffs_hit;
+    logic [DW_BITS-1:0] ffs_idx;              // find first set, lowest active set bit in row               
+    logic [DW_B-1:0]    viota_hits;            
+    vl_t                mval [DW_B];          // value of vd element elem_base + e
+
+    always_comb begin : mask_unit
+        automatic logic [$clog2(DW_B+1)-1:0] precount_in_frag;
+        
+        active_bit_vl        = ~(dw_t'('1) << iter_vl);
+        active_undr_mask_pol = op_s2_i & (op_s1_i | {DW{vm}});        // op_s1_i is v0 (mask)
+        count_carried_q      = (next_frag == 0) ? '0 : vl_t'(acc_q);
+        first_in             = (next_frag == 0) ? '1 : acc_q;
+
+        // vfirst: priority encoder; so it yields the lowest index
+        ffs_hit = |(active_undr_mask_pol & active_bit_vl); 
+        ffs_idx = '0;
+        for (int b = DW-1; b >= 0; b--)     
+            if (active_undr_mask_pol[b] & active_bit_vl[b]) ffs_idx = DW_BITS'(b);  
+
+        // viota/vid
+        viota_hits       = active_undr_mask_pol[elem_base[DW_BITS-1:0] +: DW_B] & active_bit_vl[DW_B-1:0];
+        precount_in_frag = '0;
+        for (int e = 0; e < DW_B; e++) begin
+            mval[e]      = (instr == VID_V) ? (elem_base | vl_t'(e))                       // elem_base + e 
+                                            : (count_carried_q + vl_t'(precount_in_frag));  
+            precount_in_frag += viota_hits[e];      
+
+        end
     end
 
     logic [31:0] acc;
@@ -96,7 +127,7 @@ module vpu_sldu
             unique case (instr)
                 VMV_XS: begin
                     if (vm) begin
-                        if (next_frag == 0) begin   // elem_base?
+                        if (next_frag == 0) begin   
                             unique case (sew)
                                 SEW_8: begin
                                     result_data = {{24{op_s2_i[7]}}, op_s2_i[7:0]};
@@ -160,6 +191,7 @@ module vpu_sldu
                 VREDAND_VS,
                 VREDOR_VS,
                 VREDXOR_VS: begin       
+                    // TODO: critical path analysis for reduction instructions
                     // # vd[0] = sum( vs1[0] , vs2[*] )
                     logic is_signed;
                     is_signed = (instr == VREDMAX_VS || instr == VREDMIN_VS) ? 1'b1 : 1'b0;
@@ -246,49 +278,56 @@ module vpu_sldu
                     result_o[31:0] = acc;
                     result_valid   = 1'b1;
                 end
+                // Mask Instructions
+                VCPOP_M: begin
+                    acc          = 32'(count_carried_q + vl_t'($countones(active_undr_mask_pol & active_bit_vl)));
+                    result_data  = acc;
+                    result_valid = 1'b1;
+                end
+                VFIRST_M: begin
+                    acc          = (first_in[31] && ffs_hit) ? 32'({elem_base[$bits(vl_t)-1:DW_BITS], ffs_idx}) // Row number + bit in row (ffs_idx)
+                                                             : first_in;                                        // Already found (!first_in[31]) or not found (!ffs_hit)                       
+                    result_data  = acc;
+                    result_valid = 1'b1;
+                    // TODO: handle trap (vstart)
+                end
+                VIOTA_M,
+                VID_V: begin
+                    // Mask and tail policy applied in register file
+                    unique case (sew)
+                        SEW_8:   for (int e = 0; e < DW/8;  e++) result_o[e*8  +: 8]  = 8'(mval[e]);
+                        SEW_16:  for (int e = 0; e < DW/16; e++) result_o[e*16 +: 16] = 16'(mval[e]);
+                        default: for (int e = 0; e < DW/32; e++) result_o[e*32 +: 32] = 32'(mval[e]);
+                    endcase
+                    acc          = 32'(count_carried_q + vl_t'($countones(viota_hits)));   
+                    result_valid = 1'b1;
+                    // TODO: handle trap (vstart)
+                end
+                // TODO: mask logical instructions
                 default: ;
             endcase 
         end
     end
 
 
-    // Count a step only when the result is accepted, so a stalled step isn't added twice
-    assign red_fire = req_valid && is_reduction && if_exe_wrapper.wrapper_exe_recv_result_ready;
+    // Count a step only when the result is accepted, so a  step isn't added twice
+    assign red_fire = req_valid && (is_reduction || is_mask) && if_exe_wrapper.wrapper_exe_recv_result_ready;
     
     always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni)       acc_q <= '0;
         else if (red_fire) acc_q <= acc;
     end
 
-    dispatch_sideband_t res_frag;
-
     // Output to XIF wrapper
     assign if_exe_wrapper.exe_wrapper_recv_instr_ready                             = 1'b1;         // TODO: Ready for new instruction
     assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.result_valid_exec_o   = result_valid; // Instruction finished
-    assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.result_data_exec_o    = result_data;  // vmv.s.x        
+    assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.result_data_exec_o    = result_data;        
     assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.issue_exec_o.req      = if_exe_wrapper.wrapper_exe_instr_issue.instr_issue.req;
     assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.issue_exec_o.resp     = if_exe_wrapper.wrapper_exe_instr_issue.instr_issue.resp;
     assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.issue_exec_o.register = '0;                 
 
-    assign if_exe_wrapper.exe_wrapper_result.instr_decoded           = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded;
+    assign if_exe_wrapper.exe_wrapper_result.instr_decoded                         = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded;
+    assign if_exe_wrapper.exe_wrapper_result.instr_fragment                        = if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment;
 
-    assign if_exe_wrapper.exe_wrapper_result.instr_fragment = if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment;
-
-    // always_comb begin
-    //     res_frag = if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment;
-    //     if (is_reduction) begin
-    //         if (!is_last && (next_frag + 1 < FRAGS_PER_REG)) begin
-    //             res_frag.row_vd   = ROW_W'(next_frag + 1);   // pure tail row
-    //             res_frag.elements = '0;
-    //         end else begin
-    //             res_frag.row_vd   = '0;                      // row holding vd[0]
-    //             res_frag.elements = is_last ? vl_t'(1) : '0; // vd[0] is written only on the last step
-    //         end
-    //         // elem_base in vd element space, so merge_write_data's row_g0 is correct
-    //         res_frag.elem_base = vl_t'(res_frag.row_vd) * vl_t'(DW / get_eew_bits(sew));
-    //     end
-    // end
-
-    // assign if_exe_wrapper.exe_wrapper_result.instr_fragment = res_frag;
 
 endmodule

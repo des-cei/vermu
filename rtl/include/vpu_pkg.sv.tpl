@@ -136,6 +136,7 @@ package vpu_pkg;
         logic          is_load;
         logic          is_store;
         logic          is_permutation;
+        logic          is_mask;
         logic          is_reduction;
         logic          is_widening;
         logic          is_narrowing;
@@ -191,7 +192,6 @@ package vpu_pkg;
     typedef struct packed { 
         logic [FRAG_CNT_W-1:0]   next_frag;         // global set counter
         logic                    is_last;   
-        // logic [FRAG_CNT_W-1:0]   frag_idx;
         vl_t                     elem_base;         // global index of first element processed this step
         vl_t                     elements;          // elements processed this step
         logic [4:0]              dispatch_vd;  
@@ -396,8 +396,7 @@ package vpu_pkg;
         endcase
     endfunction
 
-    // RVV 5.2: vd may overlap a source of different EEW only in the highest-numbered part of vd
-    // (vd wider, source EMUL >= 1) or in the lowest-numbered part of the source (vd narrower) 
+    // RVV 5.2: vd overlap with source
     function automatic logic ew_overlap_illegal(input logic [4:0] vd, input sew_e eew_des, input lmul_e emul_des,
                                                 input logic [4:0] vs, input sew_e eew_sour, input lmul_e emul_sour);
         int unsigned n_dest, n_sour;
@@ -462,6 +461,10 @@ package vpu_pkg;
                 else               return 4;
             end
         endcase
-    endfunction   
-    
+    endfunction  
+
+    // Mask-type op whose fragments are counted in bits (one DW-bit row per fragment).
+    function automatic logic is_bitcount(logic is_mask, vec_instr_e instr);
+        return is_mask && !(instr inside {VIOTA_M, VID_V}); 
+    endfunction
 endpackage

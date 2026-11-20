@@ -6,7 +6,6 @@
 // (licensed under the Apache License 2.0).
 // Modifications by Ane Corral (ane.corral@upm.es).
 
-
 module vpu_control_unit
 import cvxif_types_pkg::*;
 import rvv_instr_pkg::*;
@@ -75,13 +74,10 @@ import vpu_pkg::*;
     x_issue_fifo_res_t      csr_fifo_res_d, csr_fifo_res_q;
     logic                   csr_lecture_valid;
     logic [X_RFW_WIDTH-1:0] csr_lecture;
-    // WORKAROUND - duplicate vset{i}vl{i} filter (prev_cfg_id / prev_cfg_id_valid)
-    // Symptom: vtype/vl were overwritten with trash data because the same config
-    // instruction was seen twice at the instr FIFO pop (root cause not found yet).
-    // Current behaviour: a config pop is ignored if its id equals the last config id;
-    // the filter is released when any other instruction is popped.
-    // Known limitation: CV-X-IF ids are only unique among in-flight instructions, so
-    // two back-to-back configs with a reused id (nothing in between) are wrongly skipped.
+
+    // Avoid invalid vtype configuration based on ID. Known limitation: CV-X-IF ids are only 
+    // unique among in-flight instructions, so two back-to-back configs with a reused id 
+    // (nothing in between) are wrongly skipped.
     // TODO: find the root cause and remove this filter. Candidates to check in waves:
     //   - x_commit_valid_i held >1 cycle (tb commits together with issue) -> double push.
     //   - fifo_instr_pop can fire via disp_ready while issue_instr_op == INSTR_NONE
@@ -130,7 +126,6 @@ import vpu_pkg::*;
     ///////////////////////////////
     // xif_wrapper control logic //
     ///////////////////////////////
-    // assign  temp_x_issue_i.req      = x_issue_req_i;
     assign  temp_x_issue_i.req.instr  = x_issue_req_i.instr;
     assign  temp_x_issue_i.req.hartid = x_issue_req_i.hartid;
     assign  temp_x_issue_i.req.id     = x_issue_req_i.id;
@@ -258,40 +253,23 @@ import vpu_pkg::*;
         .pop_i     (fifo_res_pop)
     );
 
-    // TODO: Executer should be output of hazards detection logic
-    // Send instruction to execution unit
-
-    // Single Interface mode
-    // assign if_wrapper_exe.wrapper_exe_instr_valid = ~fifo_instr_empty;
-    // assign if_wrapper_exe.wrapper_exe_instr_issue = issue_instr_o;
-    // assign fifo_instr_pop = if_wrapper_exe.exe_wrapper_recv_instr_ready && ~fifo_instr_empty;
-    // Interface: Execution block <-> FIFO_result
-    // assign if_wrapper_exe.wrapper_exe_recv_result_ready = ~fifo_res_full;       
-    // assign x_fifo_res_i = if_wrapper_exe.exe_wrapper_result;  // TODO: not in case of the CSRs
-
-    // Multiple interface mode  //TODO: under dev
-    // assign fifo_instr_pop = disp_ready && ~fifo_instr_empty;    // TODO: not in case of the CSRs
-        assign fifo_instr_pop = ((((issue_instr_op == VSETVLI)  ||
-                                  (issue_instr_op == VSETIVLI) ||
-                                  (issue_instr_op == VSETVL)   ||
-                                  (issue_instr_op == CSRRS)) && disp_empty) ||
-                                  disp_ready)
+    assign fifo_instr_pop = ((((issue_instr_op == VSETVLI)  ||
+                                (issue_instr_op == VSETIVLI) ||
+                                (issue_instr_op == VSETVL)   ||
+                                (issue_instr_op == CSRRS)) && disp_empty) ||
+                                disp_ready)
                             && ~fifo_instr_empty;
-    // Interface: Execution block <-> FIFO_result
-    // assign if_wrapper_exe_valu.wrapper_exe_recv_result_ready = ~fifo_res_full;      // TODO: possible hazards?
-    // assign if_wrapper_exe_vlsu.wrapper_exe_recv_result_ready = ~fifo_res_full;       // TODO: possible hazards?
-    // assign if_wrapper_exe_vsld.wrapper_exe_recv_result_ready = ~fifo_res_full;       // TODO: possible hazards?
+
     assign x_fifo_res_i = csr_res_push ? csr_fifo_res_q : vpu_fifo_res;
 
     always_comb begin
         x_result_valid_o  = ~fifo_res_empty;
         x_result_o.hartid = x_fifo_res_o.issue_exec_o.req.hartid; 
-        x_result_o.id     = x_fifo_res_o.issue_exec_o.req.id; // Giving back the instr id
+        x_result_o.id     = x_fifo_res_o.issue_exec_o.req.id;                                   // Giving back the instr id
         x_result_o.rd     = (x_fifo_res_o.issue_exec_o.req.instr[6:0] == 7'h57 || x_fifo_res_o.issue_exec_o.req.instr[6:0] ==7'h73) ?
-                             x_fifo_res_o.issue_exec_o.req.instr[11:7] : 0; // Giving back the dest reg
-        // x_result_o.we     = x_fifo_res_o.issue_exec_o.resp.writeback;
+                             x_fifo_res_o.issue_exec_o.req.instr[11:7] : 0;                     // Giving back the dest reg
         x_result_o.we     = (x_fifo_res_o.issue_exec_o.resp.writeback) ? x_result_valid_o : '0; // Make we single cycle
-        x_result_o.data   = x_fifo_res_o.result_data_exec_o;  // Data processed by the custom instr
+        x_result_o.data   = x_fifo_res_o.result_data_exec_o;                                    // Data processed by the custom instr
     end
 
     assign  issue_instr_op = (disp_empty && fifo_res_empty) ? issue_instr_o.vec_instr : INSTR_NONE;
@@ -384,7 +362,7 @@ import vpu_pkg::*;
                 vtype_supported = 1'b0;
             end
 
-            // AVL assignation.
+            // AVL assignation
             if (!vtype_supported) begin
                 vtype_d.vill = 1'b1;
             end else begin
@@ -462,6 +440,7 @@ import vpu_pkg::*;
         end
     end 
 
+`ifndef SYNTHESIS
     // Check the computed next state after combinational FIFO/decoder signals settle.
     always_ff @(posedge clk_i) begin
         if (rst_ni && fifo_instr_pop &&
@@ -479,6 +458,28 @@ import vpu_pkg::*;
                 else $fatal(1, "vpu_csr assertion (d) failed: VL=%0d > AVL=%0d (VLMAX=%0d)", vl_d, avl, vlmax_d);
         end
     end
+
+    // TODO: replace with a reject in vpu_xif_decoder (and serialize issue while vstart != 0).
+    function automatic logic needs_vstart_zero(input vec_instr_e i);
+        case (i)
+            VREDSUM_VS, VREDAND_VS, VREDOR_VS,   VREDXOR_VS,
+            VREDMINU_VS, VREDMIN_VS, VREDMAXU_VS, VREDMAX_VS,
+            VWREDSUMU_VS, VWREDSUM_VS,
+            VCPOP_M, VFIRST_M,
+            VMSBF_M, VMSIF_M, VMSOF_M,
+            VIOTA_M,
+            VCOMPRESS_VM: needs_vstart_zero = 1'b1;
+            default:      needs_vstart_zero = 1'b0;
+        endcase
+    endfunction
+
+    always_ff @(posedge clk_i) begin
+        if (rst_ni && fifo_instr_pop && needs_vstart_zero(issue_instr_o.vec_instr))
+            assert (vstart_q == '0)
+                else $fatal(1, "vpu_csr assertion (vstart) failed: %s issued with vstart=%0d (must raise illegal instruction, RVV spec)",
+                            issue_instr_o.vec_instr.name(), vstart_q);
+    end
+`endif
 
     always_ff @(posedge clk_i or negedge rst_ni) begin 
         if (!rst_ni) begin
@@ -547,18 +548,15 @@ import vpu_pkg::*;
         .NrRgprPorts (NrRgprPorts),
         .id_t        (id_t),
         .hartid_t    (hartid_t),
-        // .registers_t (registers_t),
         .vpu_issue_t (vpu_issue_t)
-        // .vec_instr_e (vec_instr_e)
     ) vpu_decoder_i (
         .clk_i             (clk_i),
         .req_valid_i       (~fifo_instr_empty),
         .instr_req_i       (issue_instr_o),
-        // .vec_instr_i       (vec_instr),
         .vtype_i           (vtype_q),
         .vl_i              (vl_q),
         .vstart_i          (vstart_q),
-        .dec_resp_valid_o  (decoder_valid), // To data hazard detection 
+        .dec_resp_valid_o  (decoder_valid), 
         .decoded_req_o     (decoder_req),
         .avl_o             (prov_avl)
     );
@@ -566,12 +564,8 @@ import vpu_pkg::*;
     ////////////////////////////
     // Instruction dispatcher //
     ////////////////////////////
-    
-    vpu_dispatch
-    #(
-        .NUM_BANKS (),
-        .MAX_INFLIGHT ()
-    ) vpu_dispatch_i (
+    // Multiple interface mode 
+    vpu_dispatch vpu_dispatch_i (
         .clk_i            (clk_i),
         .rst_ni           (rst_ni),
         .disp_valid_i     (~fifo_instr_empty),
