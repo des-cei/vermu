@@ -44,8 +44,8 @@ package vpu_pkg;
     localparam int unsigned NRVREG = 32;
 
     // Maximum vector length in elements 
-    localparam int unsigned MAXVL  = VPU_VLEN * 8 / 8;
-    localparam int unsigned MAXVL_W   = $clog2(MAXVL + 1);
+    localparam int unsigned MAXVL   = VPU_VLEN * 8 / 8;
+    localparam int unsigned MAXVL_W = $clog2(MAXVL + 1);
 
     typedef logic [$clog2(MAXVL+1)-1:0] vl_t;      
 
@@ -181,13 +181,15 @@ package vpu_pkg;
 
     // Derived constants
     localparam int unsigned DW            = VPU_N_IPU * XLEN;
+    localparam int unsigned LOG2_DW       = $clog2(DW);
+    localparam int unsigned LOG2_EPF_W    = $clog2(LOG2_DW + 1);            // Max elems per frag width
     localparam int unsigned FRAGS_PER_REG = VPU_VLEN / DW;
     localparam int unsigned FRAG_MAX      = FRAGS_PER_REG * VPU_LMUL_MAX;
     localparam int unsigned FRAG_CNT_W    = $clog2(FRAG_MAX) + 1;
     localparam int unsigned FRAG_MSK_W    = FRAG_MAX;
     localparam int unsigned REG_OFF_W     = $clog2(VPU_LMUL_MAX) + 1;
     localparam int unsigned ROW_W         = (FRAGS_PER_REG > 1) ? $clog2(FRAGS_PER_REG) : 1;
-    localparam int unsigned SEL_W         = 2;   // sub-row slice select (EEW ratio up to 4)
+    localparam int unsigned SEL_W         = 2;      // sub-row slice select (EEW ratio up to 4)
 
     typedef struct packed { 
         logic [FRAG_CNT_W-1:0]   next_frag;         // global set counter
@@ -208,6 +210,11 @@ package vpu_pkg;
         logic [SEL_W-1:0]        sel_vs1;
         logic [SEL_W-1:0]        sel_vs2;        
     } dispatch_sideband_t;
+
+    // Mask-type op whose fragments are counted in bits (one DW-bit row per fragment).
+    function automatic logic is_bitcount(logic is_mask, vec_instr_e instr);
+        return is_mask && !(instr inside {VIOTA_M, VID_V}); 
+    endfunction
 
     ///////////////////
     // XIF Interface //
@@ -231,7 +238,7 @@ package vpu_pkg;
     } vpu_issue_fifo_res_t;
 
     ////////////////
-    // Arithmetic //
+    // EEW / EMUL //
     ////////////////
 
     typedef struct packed {
@@ -278,80 +285,6 @@ package vpu_pkg;
         return d.vtype.vsew;
     endfunction
 
-    function automatic vl_t calc_epf(input sew_e vsew);
-        vl_t epf;
-        case (vsew)
-            SEW_8:   epf = vl_t'(DW /  8);  
-            SEW_16:  epf = vl_t'(DW / 16);  
-            default: epf = vl_t'(DW / 32);
-        endcase
-        return epf;
-    endfunction
-    
-    // EMUL = (EEW / SEW) * LMUL
-    function automatic lmul_e get_emul(
-        input logic [2:0] width,
-        input sew_e       sew,
-        input lmul_e      lmul,
-        output logic      illegal
-    );
-        int sew_bits, width_bits;
-        int lmul_units;
-        int emul_units;
-
-        illegal  = 1'b0;
-        width_bits = get_width_bits(width);
-        sew_bits = get_eew_bits(sew);
-
-        unique case (lmul)
-            LMUL_F4: lmul_units = 1;
-            LMUL_F2: lmul_units = 2;
-            LMUL_1:  lmul_units = 4;
-            LMUL_2:  lmul_units = 8;
-            LMUL_4:  lmul_units = 16;
-            LMUL_8:  lmul_units = 32;
-            default: begin
-                illegal = 1'b1;
-                return LMUL_1;
-            end
-        endcase
-
-        if ((width_bits <= 0) || (sew_bits <= 0)) begin
-            illegal = 1'b1;
-            return LMUL_1;
-        end
-
-        // LMUL is represented in units of 1/4.
-        emul_units = (lmul_units * width_bits);
-
-        // A non-integral result is below LMUL_F4 or otherwise unsupported.
-        if ((emul_units % sew_bits) != 0) begin
-            illegal = 1'b1;
-            return LMUL_F4;
-        end
-
-        emul_units = emul_units / sew_bits;
-
-        unique case (emul_units)
-            1:  return LMUL_F4;
-            2:  return LMUL_F2;
-            4:  return LMUL_1;
-            8:  return LMUL_2;
-            16: return LMUL_4;
-            32: return LMUL_8;
-            default: begin
-                // EMUL is smaller than 1/4 or greater than 8.
-                illegal = 1'b1;
-
-                // Return a legal value even though illegal is asserted.
-                if (emul_units > 32)
-                    return LMUL_8;
-                else
-                    return LMUL_F4;
-            end
-        endcase
-    endfunction
-
     // 2*SEW
     function automatic sew_e dbl_sew(input sew_e sew, output logic illegal);
         illegal = 1'b0;
@@ -381,19 +314,65 @@ package vpu_pkg;
         endcase
     endfunction
 
-    // log2(eew / eew_op), with eew >= eew_op
-    function automatic logic [1:0] eew_shift(input sew_e eew, input sew_e eew_op);
-        return 2'(eew - eew_op);
-    endfunction
+    // EMUL = (EEW / SEW) * LMUL
+    function automatic lmul_e get_emul(
+        input logic [2:0] width,
+        input sew_e       sew,
+        input lmul_e      lmul,
+        output logic      illegal
+    );
 
-    // Registers in a group (fractional EMUL occupies one register)
-    function automatic int unsigned lmul_regs(input lmul_e lmul);
+        localparam int EMUL_LOG2_MIN = -2;  // LMUL_F4
+        localparam int EMUL_LOG2_MAX =  3;  // LMUL_8
+
+        logic signed [3:0] lmul_log2;       // log2(LMUL)
+        logic signed [3:0] eewb_log2;       // log2(EEW/8), from the ld/st width field
+        logic signed [3:0] sewb_log2;       // log2(SEW/8)
+        logic signed [3:0] emul_log2;       // log2(EMUL)
+
+        illegal = 1'b0;
+
+        // log2(LMUL): sign-extend the vlmul encoding
+
         unique case (lmul)
-            LMUL_2:  return 2;
-            LMUL_4:  return 4;
-            LMUL_8:  return 8;
-            default: return 1;
+            LMUL_F4, LMUL_F2, LMUL_1, LMUL_2, LMUL_4, LMUL_8:
+                lmul_log2 = {lmul[2], lmul};
+            default: begin
+                illegal = 1'b1;
+                return LMUL_1;
+            end
         endcase
+
+        // log2(EEW/8) from the load/store width field 
+        unique case (width)
+            3'b000:  eewb_log2 = 4'sd0;      // EEW = 8
+            3'b101:  eewb_log2 = 4'sd1;      // EEW = 16
+            3'b110:  eewb_log2 = 4'sd2;      // EEW = 32
+            default: begin
+                illegal = 1'b1;
+                return LMUL_1;
+            end
+        endcase
+
+        // log2(SEW/8)
+        sewb_log2 = 4'(get_eew_log2_bytes(sew));
+
+        // EMUL = (EEW / SEW) * LMUL
+        emul_log2 = lmul_log2 + eewb_log2 - sewb_log2;
+
+        // Out of range
+        if (emul_log2 > EMUL_LOG2_MAX) begin        
+            illegal = 1'b1;
+            return LMUL_8;
+        end
+
+        if (emul_log2 < EMUL_LOG2_MIN) begin   
+            illegal = 1'b1;
+            return LMUL_F4;
+        end
+
+        return lmul_e'(emul_log2[2:0]);
+
     endfunction
 
     // RVV 5.2: vd overlap with source
@@ -407,6 +386,58 @@ package vpu_pkg;
         if (eew_des > eew_sour)
             return !((emul_sour inside {LMUL_1, LMUL_2, LMUL_4, LMUL_8}) && (vs == vd + n_dest - n_sour));
         return (vd != vs);
+    endfunction
+
+    ////////////////
+    // Arithmetic //
+    ////////////////
+
+    // log2(bytes per element); default matches get_eew_bits (32 bits)
+    function automatic logic [1:0] get_eew_log2_bytes(input sew_e sew);
+        unique case (sew)
+            SEW_8:   return 2'd0;
+            SEW_16:  return 2'd1;
+            default: return 2'd2;
+        endcase
+    endfunction
+
+    // log2(elements per fragment) = log2(DW / EEW) ->  log2 of calc_epf() 
+    function automatic logic [LOG2_EPF_W-1:0] get_lg_epf(input sew_e sew);
+        unique case (sew)
+            SEW_8:   return LOG2_EPF_W'(LOG2_DW - 3);
+            SEW_16:  return LOG2_EPF_W'(LOG2_DW - 4);
+            default: return LOG2_EPF_W'(LOG2_DW - 5);
+        endcase
+    endfunction
+    
+    // // sel * (DW >> sh), as a shift: low bits are zero because sh <= 2 <= LOG2_DW
+    // function automatic logic [SEL_W+LOG2_DW-1:0] slice_shamt(input logic [1:0] sh, input logic [SEL_W-1:0] sel);
+    //     return {sel, {LOG2_DW{1'b0}}} >> sh;
+    // endfunction
+
+    function automatic vl_t calc_epf(input sew_e vsew);
+        vl_t epf;
+        case (vsew)
+            SEW_8:   epf = vl_t'(DW /  8);  
+            SEW_16:  epf = vl_t'(DW / 16);  
+            default: epf = vl_t'(DW / 32);
+        endcase
+        return epf;
+    endfunction
+
+    // log2(eew / eew_op), with eew >= eew_op
+    function automatic logic [1:0] eew_shift(input sew_e eew, input sew_e eew_op);
+        return 2'(eew - eew_op);
+    endfunction
+
+    // Registers in a group (fractional EMUL occupies one register)
+    function automatic int unsigned lmul_regs(input lmul_e lmul);
+        unique case (lmul)
+            LMUL_2:  return 2;
+            LMUL_4:  return 4;
+            LMUL_8:  return 8;
+            default: return 1;
+        endcase
     endfunction
 
     // Sign/zero-extend each element of data_s from eew to 2*eew (sh = 1).
@@ -463,8 +494,4 @@ package vpu_pkg;
         endcase
     endfunction  
 
-    // Mask-type op whose fragments are counted in bits (one DW-bit row per fragment).
-    function automatic logic is_bitcount(logic is_mask, vec_instr_e instr);
-        return is_mask && !(instr inside {VIOTA_M, VID_V}); 
-    endfunction
 endpackage

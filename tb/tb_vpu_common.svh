@@ -114,6 +114,19 @@
         repeat (2) @(posedge clk_i);
     endtask
 
+    // The vector register file has no reset: zero all NRVREG registers with
+    // vmv.v.i at SEW=8, LMUL=8, vl=VLMAX (one instruction per 8-register group:
+    // v0, v8, v16, v24), so no test reads X from a register it did not preload.
+    // Call right after do_reset(). Leaves vtype at e8/m8; tests reconfigure anyway.
+    task automatic init_vregs(input logic [4:0] simm5 = 5'd0);
+        int  vlmax = vtb_vlmax(VLEN, 8, 3);
+        bit  accepted;
+        configure_vtype(8, 3, AVL_MAX, vlmax);
+        for (int r = 0; r < 32; r += 8)
+            issue_instr(vtb_enc_opi(rvv_instr_pkg::VMV_VI, 5'(r), 5'd0, simm5), '0, 1'b1,
+                        $sformatf("init_vregs: vmv.v.i v%0d", r), accepted);
+    endtask
+
     // Global watchdog
     initial begin
         #50ms;
@@ -133,7 +146,7 @@
         case_errors++;
         if (case_errors <= 6) begin           // do not flood the log
             $error("[%0t] %s", $time, msg);
-            $stop;
+            // $stop;
         end
     endtask
 
@@ -151,9 +164,10 @@
     endfunction
 
     // vsetvli / vsetivli (immediate form when avl <= 31) and check of the returned vl
+    // vta / vma default to the tb's VTA / VMA; pass them to test a different policy per case
     task automatic configure_vtype(input int sew, input int lmul_log2, input int avl,
-                                   input int exp_vl);
-        logic [10:0] vtype = vtb_vtype(sew, lmul_log2, VTA, VMA);
+                                   input int exp_vl, input bit vta = VTA, input bit vma = VMA);
+        logic [10:0] vtype = vtb_vtype(sew, lmul_log2, vta, vma);
         id_t         id    = alloc_id();
         x_result_t   res;
         logic [31:0] instr;

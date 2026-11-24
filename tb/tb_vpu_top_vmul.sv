@@ -57,7 +57,7 @@ module tb_vpu_top_vmul;
 
         function automatic logic [7:0] vrf_byte(input int vreg_i, input int byte_i);
             logic [VRF_FRAG_W-1:0] frag;
-            frag = dut.vregfile_i.vreg[vreg_i][(byte_i * 8) / VRF_FRAG_W];
+            frag = dut.i_vregfile.vreg[vreg_i][(byte_i * 8) / VRF_FRAG_W];
             return frag[((byte_i * 8) % VRF_FRAG_W) +: 8];
         endfunction
 
@@ -336,6 +336,7 @@ module tb_vpu_top_vmul;
         int unsigned mac_cases, mac_failed, mac_errors;
 
         do_reset();
+        init_vregs();
 
         $display("---- part 1: multiply-add (vmacc / vnmsac / vmadd / vnmsub)");
         run_sweep(mac_vv, mac_vx);

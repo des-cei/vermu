@@ -70,9 +70,9 @@ module vpu_dispatch
 
     // Completed last fragments wait here until all older instructions have
     // completed and the result FIFO can accept them.
-    logic [MAX_INFLIGHT-1:0]                 result_pending_q, result_pending_d;
+    logic              [MAX_INFLIGHT-1:0]    result_pending_q, result_pending_d;
     x_issue_fifo_res_t [MAX_INFLIGHT-1:0]    result_pending_data_q, result_pending_data_d;
-    logic [MAX_INFLIGHT-1:0]                 slot_valid;
+    logic              [MAX_INFLIGHT-1:0]    slot_valid;
 
     for (genvar i = 0; i < MAX_INFLIGHT; i++) begin : gen_slot_valid
         assign slot_valid[i] = slot_q[i].valid;
@@ -183,7 +183,7 @@ module vpu_dispatch
         if (epf == '0) epf = 1;
 
         bitcount = is_bitcount(is_mask, instr); 
-        consumed    = bitcount ? vl_t'(frag * DW) : vl_t'(frag) * epf;
+        consumed =  bitcount ? vl_t'(frag * DW) : vl_t'(frag) << get_lg_epf(veew);
 
         if (instr == VMVNRR_V) 
             return epf;
@@ -286,8 +286,10 @@ module vpu_dispatch
             automatic logic [ROW_W-1:0] mrow;
             
             bitcount  = is_bitcount (s.decoded.is_mask, s.decoded.instr_enum);
-            elem_base = vl_t'(frag_idx) * calc_epf(s.decoded.eew);   
-            mrow      = (bitcount) ? ROW_W'(frag_idx)     : ROW_W'(elem_base / DW);  // TODO: div
+            // elem_base = vl_t'(frag_idx) * calc_epf(s.decoded.eew);   
+            elem_base = vl_t'(frag_idx) << get_lg_epf(s.decoded.eew);
+            // mrow      = (bitcount) ? ROW_W'(frag_idx) : ROW_W'(elem_base / DW);  
+            mrow      = (bitcount) ? ROW_W'(frag_idx) : elem_base >> LOG2_DW;
 
             v.vs1     = '0;          
             v.row_vs1 = mrow;
@@ -493,10 +495,12 @@ module vpu_dispatch
                 dispatch_last[i].vd_frag      = view[i].vd_frag;
                 dispatch_last[i].vd_frag_done = view[i].vd_frag_done;
                 dispatch_last[i].vd_we        = view[i].vd_we;
-                // dispatch_last[i].elem_base    = vl_t'(frag_idx[i]) * calc_epf(esew);   // source element space
+                // dispatch_last[i].elem_base    = is_bitcount(slot_q[i].decoded.is_mask, slot_q[i].decoded.instr_enum)
+                //                                             ? vl_t'(frag_idx[i]) * vl_t'(DW)       // bit space
+                //                                             : vl_t'(frag_idx[i]) * calc_epf(esew); // element space
                 dispatch_last[i].elem_base    = is_bitcount(slot_q[i].decoded.is_mask, slot_q[i].decoded.instr_enum)
                                                             ? vl_t'(frag_idx[i]) * vl_t'(DW)       // bit space
-                                                            : vl_t'(frag_idx[i]) * calc_epf(esew); // element space
+                                                            : vl_t'(frag_idx[i]) << get_lg_epf(esew); // element space
                 dispatch_last[i].elements     = calc_elements_for_frag(slot_q[i].decoded.is_mask, slot_q[i].decoded.vl, esew,
                                                 slot_q[i].decoded.instr_enum, frag_idx[i]);
                 dispatch_last[i].dispatch_raddr1 = '0;

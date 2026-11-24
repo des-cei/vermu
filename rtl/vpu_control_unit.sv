@@ -196,7 +196,7 @@ import vpu_pkg::*;
         .DEPTH       (INSTR_DEPTH),          // Maximum 4 instr to accept
         .dtype       (vpu_issue_t)           // We will input req and resp per instr
     //     .FPGA_EN     (CVA6Cfg.FPGA_EN) -> in the CVA6 repo there is an optimization for FPGA fifos, could be interesting
-    ) fifo_commit_i (
+    ) i_fifo_commit (
         .clk_i     (clk_i),
         .rst_ni    (rst_ni),
         .flush_i   (1'b0),                   // TODO - if necessary to flush in new x-if standard when kill a batch of offloaded instructions
@@ -218,7 +218,7 @@ import vpu_pkg::*;
         .DEPTH       (INSTR_DEPTH),         // Maximum 4 instr to execute
         .dtype       (vpu_issue_t)          // We will input req and resp per instr
     //   .FPGA_EN     (CVA6Cfg.FPGA_EN) -> in the CVA6 repo there is an optimization for FPGA fifos, could be interesting
-    ) fifo_instruction_i (
+    ) i_fifo_instruction (
         .clk_i     (clk_i),
         .rst_ni    (rst_ni),
         .flush_i   (1'b0),
@@ -239,7 +239,7 @@ import vpu_pkg::*;
         .DEPTH       (INSTR_DEPTH),  // Maximum 4 instr to execute //
         .dtype       (x_issue_fifo_res_t)        // We will input req and resp per instr
     //   .FPGA_EN     (CVA6Cfg.FPGA_EN) -> in the CVA6 repo there is an optimization for FPGA fifos, could be interesting
-    ) fifo_result_i (
+    ) i_fifo_result (
         .clk_i     (clk_i),
         .rst_ni    (rst_ni),
         .flush_i   (1'b0),
@@ -549,7 +549,7 @@ import vpu_pkg::*;
         .id_t        (id_t),
         .hartid_t    (hartid_t),
         .vpu_issue_t (vpu_issue_t)
-    ) vpu_decoder_i (
+    ) i_vpu_decoder (
         .clk_i             (clk_i),
         .req_valid_i       (~fifo_instr_empty),
         .instr_req_i       (issue_instr_o),
@@ -565,7 +565,7 @@ import vpu_pkg::*;
     // Instruction dispatcher //
     ////////////////////////////
     // Multiple interface mode 
-    vpu_dispatch vpu_dispatch_i (
+    vpu_dispatch i_vpu_dispatch (
         .clk_i            (clk_i),
         .rst_ni           (rst_ni),
         .disp_valid_i     (~fifo_instr_empty),

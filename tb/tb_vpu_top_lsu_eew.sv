@@ -55,7 +55,7 @@ module tb_vpu_top_lsu_eew;
         localparam int VRF_FRAG_W = VPU_N_IPU * ELEN;  
         function automatic logic [7:0] vrf_byte(input int vreg_i, input int byte_i);
             logic [VRF_FRAG_W-1:0] frag;
-            frag = dut.vregfile_i.vreg[vreg_i][(byte_i * 8) / VRF_FRAG_W];
+            frag = dut.i_vregfile.vreg[vreg_i][(byte_i * 8) / VRF_FRAG_W];
             return frag[((byte_i * 8) % VRF_FRAG_W) +: 8];
         endfunction
     `endif
@@ -170,6 +170,7 @@ module tb_vpu_top_lsu_eew;
         int  emul_x8;
 
         do_reset();
+        init_vregs();
 
         // Directed sanity check: the original test (SEW=32, LMUL=1, EEW=32)
         c = '{sew: 32, lmul_log2: 0, eew: 32, vd: 8, avl: 3};

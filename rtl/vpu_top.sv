@@ -131,7 +131,7 @@ import vpu_pkg::*;
     assign vrf_wdata[FU_VLSU] = vlsu_result;
     assign vrf_wdata[FU_VSLD] = vsld_result;
 
-    vpu_vregfile vregfile_i(
+    vpu_vregfile i_vregfile(
         .clk_i           (clk_i),
         .rst_ni          (rst_ni),
         .wdata_i         (vrf_wdata),
@@ -143,7 +143,7 @@ import vpu_pkg::*;
         .if_monitor_vsld (xif_exe_vsld_i.register_file)
     );
 
-    simd_controller simd_controller_i (
+    simd_controller i_simd_controller (
         .clk_i            (clk_i),
         .rst_ni           (rst_ni),
         .op_s1_i          (vrf_rdata1[FU_VALU]),
@@ -157,7 +157,7 @@ import vpu_pkg::*;
         .obi_req_t       (obi_req_t),
         .obi_resp_t      (obi_resp_t),
         .EXT_XBAR_NMASTER(EXT_XBAR_NMASTER)
-    ) obi_lsu_top_i (
+    ) i_obi_lsu_top (
         .clk_i             (clk_i),   
         .rst_ni            (rst_ni),
         .data_i            (vrf_vd_data[FU_VLSU]),   
@@ -167,7 +167,7 @@ import vpu_pkg::*;
         .masters_req_o     (masters_req_o) 
     );
     
-    vpu_sldu vsld_i (
+    vpu_sldu i_vsld (
         .clk_i          (clk_i),
         .rst_ni         (rst_ni),
         .op_s1_i        (vrf_rdata1[FU_VSLD]),

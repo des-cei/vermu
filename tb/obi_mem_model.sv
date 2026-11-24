@@ -15,9 +15,6 @@
     //    DUT used the bus, not only the final memory content.
     //  * Flags reads of never-written bytes (uninit_reads): a cheap over-read detector.
     //
-    // Backdoor API (call hierarchically from the testbench):
-    //   clear_mem(), write8(), read8(), fill(), fill_incr(), clear_log(),
-    //   count_reads(), count_writes(), reads_within(), writes_within()
     // -----------------------------------------------------------------------------
 
     module obi_mem_model
@@ -126,6 +123,7 @@
                                     uninit_reads++;
                                     $warning("[%0t] OBI MEM: port %0d read of uninitialised byte 0x%08h",
                                             $time, p, base + j);
+                                            $stop;
                                 end
                             end
                         end

@@ -53,7 +53,7 @@ module tb_vpu_top_vmv;
 
         function automatic logic [7:0] vrf_byte(input int vreg_i, input int byte_i);
             logic [VRF_FRAG_W-1:0] frag;
-            frag = dut.vregfile_i.vreg[vreg_i][(byte_i * 8) / VRF_FRAG_W];
+            frag = dut.i_vregfile.vreg[vreg_i][(byte_i * 8) / VRF_FRAG_W];
             return frag[((byte_i * 8) % VRF_FRAG_W) +: 8];
         endfunction
 
@@ -204,6 +204,7 @@ module tb_vpu_top_vmv;
         int        avls [3];
 
         do_reset();
+        init_vregs();
 
         foreach (sews[s]) for (int l = LMUL_LOG2_MIN; l <= 3; l++) begin
             if (!vtb_vtype_legal(sews[s], l, ELEN)) continue;   

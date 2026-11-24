@@ -55,7 +55,7 @@ module tb_vpu_top_vmvnr;
 
         function automatic logic [7:0] vrf_byte(input int vreg_i, input int byte_i);
             logic [VRF_FRAG_W-1:0] frag;
-            frag = dut.vregfile_i.vreg[vreg_i][(byte_i * 8) / VRF_FRAG_W];
+            frag = dut.i_vregfile.vreg[vreg_i][(byte_i * 8) / VRF_FRAG_W];
             return frag[((byte_i * 8) % VRF_FRAG_W) +: 8];
         endfunction
     `endif
@@ -171,6 +171,7 @@ module tb_vpu_top_vmvnr;
         int          avls [3];
 
         do_reset();
+        init_vregs();
 
         // vtype / vl must not change what is copied: sweep SEW x LMUL x AVL (vl = 0 included)
         foreach (nrs[r]) foreach (sews[s]) for (int l = LMUL_LOG2_MIN; l <= 3; l++) begin

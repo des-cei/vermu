@@ -207,6 +207,7 @@ module tb_vpu_top_vmv_scalar;
         int nr;
 
         do_reset();
+        init_vregs();
 
         foreach (sews[s]) for (int l = LMUL_LOG2_MIN; l <= 3; l++) begin
             if (!vtb_vtype_legal(sews[s], l, ELEN)) continue;   

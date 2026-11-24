@@ -38,11 +38,6 @@ module simd_controller
         unique case(if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.fmt)
             FMT_OPIVI_CSRRC: begin
                 scalar_val = $signed(if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.imm5);
-                // unique case (sew)
-                //     SEW_8:  for (int i = 0; i < iter_vl; i++) op_s1[i*8 +: 8] = scalar_val[7:0];
-                //     SEW_16: for (int i = 0; i < iter_vl; i++) op_s1[i*16 +: 16] = scalar_val[15:0];
-                //     default: for (int i = 0; i < iter_vl; i++) op_s1[i*32 +: 32] = scalar_val[31:0];
-                // endcase
                 unique case (vpu_req.eew_vs1)
                     SEW_8:   for (int i = 0; i < $bits(dw_t)/8; i++) op_s1[i*8 +: 8] = scalar_val[7:0];
                     SEW_16:  for (int i = 0; i < $bits(dw_t)/16; i++) op_s1[i*16 +: 16] = scalar_val[15:0];
@@ -52,11 +47,6 @@ module simd_controller
             FMT_OPIVX,
             FMT_OPMVX_CSRRSI: begin
                 scalar_val = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.rs1_data;
-                // unique case (sew)
-                //     SEW_8:  for (int i = 0; i < iter_vl; i++) op_s1[i*8 +: 8] = scalar_val[7:0];
-                //     SEW_16: for (int i = 0; i < iter_vl; i++) op_s1[i*16 +: 16] = scalar_val[15:0];
-                //     default: for (int i = 0; i < iter_vl; i++) op_s1[i*32 +: 32] = scalar_val[31:0];
-                // endcase
                 unique case (vpu_req.eew_vs1)
                     SEW_8:   for (int i = 0; i < $bits(dw_t)/8; i++) op_s1[i*8 +: 8] = scalar_val[7:0];
                     SEW_16:  for (int i = 0; i < $bits(dw_t)/16; i++) op_s1[i*16 +: 16] = scalar_val[15:0];
@@ -222,12 +212,12 @@ module simd_controller
     end
 
     // Output to XIF wrapper
-    assign if_exe_wrapper.exe_wrapper_recv_instr_ready                             = 1'b1;               // TODO: Ready for new instruction
+    assign if_exe_wrapper.exe_wrapper_recv_instr_ready                             = 1'b1;               
     assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.result_valid_exec_o   = lanes_result_valid; // Instruction finished
-    assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.result_data_exec_o    = '0;                 // TODO ?  
+    assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.result_data_exec_o    = '0;                   
     assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.issue_exec_o.req      = if_exe_wrapper.wrapper_exe_instr_issue.instr_issue.req;
     assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.issue_exec_o.resp     = if_exe_wrapper.wrapper_exe_instr_issue.instr_issue.resp;
-    assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.issue_exec_o.register = '0;                 // TODO ?
+    assign if_exe_wrapper.exe_wrapper_result.xif_fifo_result.issue_exec_o.register = '0;                 
 
     assign if_exe_wrapper.exe_wrapper_result.instr_decoded = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded;
     assign if_exe_wrapper.exe_wrapper_result.instr_fragment= if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment;
