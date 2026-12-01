@@ -238,8 +238,10 @@ module vpu_dispatch
         return (age != '0) && !age[X_ID_WIDTH-1];
     endfunction
 
-    // Register, row and slice of an operand whose EEW is 2^sh smaller than the iteration EEW
-    function automatic void opnd_pos(input  logic [4:0]            base,
+    // Register, row and slice of an operand whose EEW is 2^sh smaller than the iteration EEW.
+    // An unused operand keeps a constant address (base, row 0, sel 0) so its read port does not toggle.
+    function automatic void opnd_pos(input  logic                  used,
+                                     input  logic [4:0]            base,
                                      input  logic [1:0]            sh,
                                      input  logic [FRAG_CNT_W-1:0] frag_idx,
                                      output logic [4:0]            vreg,
@@ -248,9 +250,15 @@ module vpu_dispatch
         logic [FRAG_CNT_W-1:0] opnd_frag;
         opnd_frag  = frag_idx >> sh;
 
-        vreg = base + 5'(opnd_frag / FRAGS_PER_REG);
-        row  = ROW_W'(opnd_frag % FRAGS_PER_REG);
-        sel  = SEL_W'(frag_idx & FRAG_CNT_W'((1 << sh) - 1));
+        if (used) begin
+            vreg = base + 5'(opnd_frag / FRAGS_PER_REG);
+            row  = ROW_W'(opnd_frag % FRAGS_PER_REG);
+            sel  = SEL_W'(frag_idx & FRAG_CNT_W'((1 << sh) - 1));
+        end else begin
+            vreg = base;
+            row  = '0;
+            sel  = '0;
+        end
     endfunction
 
     function automatic opnd_view_t calc_view(input slot_t                 s,
@@ -260,9 +268,10 @@ module vpu_dispatch
         opnd_view_t v;
         logic last = (s.next_frag == s.total_frags - 1);
 
-        opnd_pos(s.vs1_base, s.decoded.sh_vs1, frag_idx, v.vs1, v.row_vs1, v.sel_vs1);
-        opnd_pos(s.vs2_base, s.decoded.sh_vs2, frag_idx, v.vs2, v.row_vs2, v.sel_vs2);
-        opnd_pos(s.vd_base,  s.decoded.sh_vd,  frag_idx, v.vd,  v.row_vd,  v.sel_vd); 
+        opnd_pos(s.uses_vs1, s.vs1_base, s.decoded.sh_vs1, frag_idx, v.vs1, v.row_vs1, v.sel_vs1);
+        opnd_pos(s.uses_vs2, s.vs2_base, s.decoded.sh_vs2, frag_idx, v.vs2, v.row_vs2, v.sel_vs2);
+        // vd is always walked: it is the write address and the WAW/vd_frag_done reference, not only a read port
+        opnd_pos(1'b1,       s.vd_base,  s.decoded.sh_vd,  frag_idx, v.vd,  v.row_vd,  v.sel_vd);
 
         v.vd_we        = 1'b1;
         v.vd_frag      = frag_idx >> s.decoded.sh_vd;
@@ -286,16 +295,16 @@ module vpu_dispatch
             automatic logic [ROW_W-1:0] mrow;
             
             bitcount  = is_bitcount (s.decoded.is_mask, s.decoded.instr_enum);
-            // elem_base = vl_t'(frag_idx) * calc_epf(s.decoded.eew);   
             elem_base = vl_t'(frag_idx) << get_lg_epf(s.decoded.eew);
-            // mrow      = (bitcount) ? ROW_W'(frag_idx) : ROW_W'(elem_base / DW);  
             mrow      = (bitcount) ? ROW_W'(frag_idx) : elem_base >> LOG2_DW;
 
             v.vs1     = '0;          
             v.row_vs1 = mrow;
+            // v.row_vs1 = s.uses_vs1 ? mrow : '0;    // Possible future implementation
             v.sel_vs1 = '0;
             v.vs2     = s.vs2_base;  
             v.row_vs2 = mrow;
+            // v.row_vs2 = s.uses_vs2 ? mrow : '0;
             v.sel_vs2 = '0;
             if (s.decoded.instr_enum inside {VCPOP_M, VFIRST_M}) v.vd_we = 1'b0;   // result is x[rd]
         end
@@ -400,7 +409,7 @@ module vpu_dispatch
                     end
                 end
 
-                // RAW: vd_src  
+                // RAW: vd_src. Slot s reads vd. Slot p not written to vd.
                 if (slot_q[s].uses_vd_src) begin
                     if (view[s].vd >= slot_q[p].vd_base &&
                         view[s].vd <  slot_q[p].vd_base + 5'(slot_q[p].emul_vd_val))
@@ -613,7 +622,7 @@ module vpu_dispatch
         if (dispatch_fire) begin
             logic [3:0] lv, lv_vd;
             sew_e veew;
-
+            // TODO: consider whole load/store instr
             lv   = vlmul_to_val(disp_decoded_i.emul, disp_issue_i.instr_issue.req.instr[17:15], (disp_decoded_i.instr_enum == VMVNRR_V)); 
             lv_vd = vlmul_to_val(disp_decoded_i.emul_vd, disp_issue_i.instr_issue.req.instr[17:15], (disp_decoded_i.instr_enum == VMVNRR_V));
             veew = disp_decoded_i.eew;

@@ -20,9 +20,9 @@ import rvv_instr_pkg::*;
     parameter type               id_t                        = logic,
     parameter type               vpu_issue_t                   = logic
 )(
-    input  logic                clk_i,
-    input  logic                req_valid_i,  
-    input  vpu_issue_t          instr_req_i,
+    input logic                 clk_i,
+    input logic                 req_valid_i,  
+    input vpu_issue_t           instr_req_i,
     input vtype_t               vtype_i,
     input vl_t                  vl_i,
     input vl_t                  vstart_i,
@@ -482,7 +482,7 @@ import rvv_instr_pkg::*;
                     decoded_req_o.operation = OP_VMXOR;
                 end
                 VMOR_MM: begin
-                    decoded_req_o.is_arith  = 1'b1;
+                    decoded_req_o.is_mask  = 1'b1;
                     decoded_req_o.operation = OP_VMOR;
                 end
                 VMNOR_MM: begin
@@ -649,11 +649,10 @@ import rvv_instr_pkg::*;
                     FMT_OPIVV, FMT_OPMVV_CSRRS: begin
                         decoded_req_o.funct6        = instr_req_i.instr_issue.req.instr[31:26];
                         decoded_req_o.vs1           = instr_req_i.instr_issue.req.instr[19:15];                   
-                        // decoded_req_o.vs2           = (instr_req_i.vec_instr != VMV_VV) ? instr_req_i.instr_issue.req.instr[24:20] : '0;
                         decoded_req_o.vs2           = instr_req_i.instr_issue.req.instr[24:20];
                         decoded_req_o.vd            = instr_req_i.instr_issue.req.instr[11:7];
-                        decoded_req_o.uses_vs1 = 1'b1;
-                        decoded_req_o.uses_vs2 = 1'b1;
+                        decoded_req_o.uses_vs1 = !(decoded_req_o.instr_enum inside {VMV_XS}) ? 1'b1 : 1'b0;
+                        decoded_req_o.uses_vs2 = !(decoded_req_o.instr_enum inside {VMV_VV});
                         if (decoded_req_o.is_mask) begin
                             decoded_req_o.vs1      = '0;
                             decoded_req_o.uses_vs1 = !decoded_req_o.vm;
@@ -667,7 +666,8 @@ import rvv_instr_pkg::*;
                         decoded_req_o.vd            = instr_req_i.instr_issue.req.instr[11:7];
 
                         decoded_req_o.uses_rs1_scalar = 1'b1;
-                        decoded_req_o.uses_vs2        = 1'b1;
+                        decoded_req_o.uses_vs1        = 1'b0;
+                        decoded_req_o.uses_vs2        = !(decoded_req_o.instr_enum inside {VMV_VX, VMV_SX});
                     end
                     FMT_OPIVI_CSRRC: begin
                         decoded_req_o.funct6        = instr_req_i.instr_issue.req.instr[31:26];                   
@@ -676,7 +676,7 @@ import rvv_instr_pkg::*;
                         decoded_req_o.vd            = instr_req_i.instr_issue.req.instr[11:7];
 
                         decoded_req_o.uses_imm = 1'b1;
-                        decoded_req_o.uses_vs2 = 1'b1;
+                        decoded_req_o.uses_vs2 = (instr_req_i.vec_instr != VMV_VI) ? 1'b1 : 0;
                     end
                     FMT_OPCFG_CSRRCI: begin
                         decoded_req_o.uses_rs1_scalar = (decoded_req_o.instr_enum == VSETVLI) || (decoded_req_o.instr_enum == VSETVL);
@@ -688,7 +688,8 @@ import rvv_instr_pkg::*;
                 // multiply-accumulate style ops also read vd as a source operand
                 decoded_req_o.uses_vd_src |= decoded_req_o.instr_enum inside {
                 VMACC_VV, VMACC_VX, VNMSAC_VV, VNMSAC_VX,
-                VWMACCU_VV, VWMACCU_VX, VWMACC_VV, VWMACC_VX
+                VWMACCU_VV, VWMACCU_VX, VWMACC_VV, VWMACC_VX,
+                VMADD_VV, VMADD_VX, VNMSUB_VV, VNMSUB_VX, VWMACCSU_VV, VWMACCSU_VX, VWMACCUS_VX
                 };
 
             end
@@ -722,7 +723,7 @@ import rvv_instr_pkg::*;
                 decoded_req_o.rs2_data        = (decoded_req_o.uses_rs2_scalar) ? instr_req_i.instr_issue.register.rs[1] : 0;
                 decoded_req_o.uses_vs2        = (decoded_req_o.mop == 2'b01) || (decoded_req_o.mop == 2'b11); // index  
                 decoded_req_o.vd              = instr_req_i.instr_issue.req.instr[11:7];
-                decoded_req_o.uses_vd_src     = 1'b1;
+                // decoded_req_o.uses_vd_src     = 1'b1;
 
             end 
             else if (decoded_req_o.major_opcode == OPCODE_SYSTEM) begin                                        

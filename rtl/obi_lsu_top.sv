@@ -125,10 +125,8 @@ import vpu_pkg::*;
             end
         endcase
 
-        // base_raddr    = if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment.dispatch_raddr1;
         elem_base     = if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment.elem_base;
         element_count = int'(if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment.elements);
-        // frag_idx      = int'(if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment.row_vd);
         stride_value  = (instr_req.mop == 2'b10) ? int'(instr_req.rs2_data) :
                         int'(element_bytes_d);   // TODO: other mop cases
         rr_d          = (instr_req.mop == 2'b10);
@@ -147,12 +145,9 @@ import vpu_pkg::*;
                                 elements_per_port : remaining_elements;
                 port_stride = stride_value;
             end
-            // stride_d[config_in] = STRD_WIDTH'((port_elements > 1) ? stride_value : element_bytes_d);
             stride_d[config_in] = STRD_WIDTH'((port_elements > 1) ? port_stride : element_bytes_d);
             bytes_d[config_in]  = SIZE_WIDTH'(port_elements * element_bytes_d); 
-            // size_d[config_in]   = SIZE_WIDTH'(port_elements * ((port_elements > 1) ? stride_value : element_bytes_d));
             size_d[config_in]   = SIZE_WIDTH'(port_elements * ((port_elements > 1) ? port_stride : element_bytes_d));
-            // addr_d[config_in]   = instr_req.rs1_data + ADDR_WIDTH'((elem_base + config_in*elements_per_port) * stride_value);
             addr_d[config_in]   = instr_req.rs1_data + ADDR_WIDTH'((elem_base + offset_elements) * stride_value);
             
             // $display("port=%d addr_d=%h offset_elements=%d remaining_elements=%d port_elements=%d",
