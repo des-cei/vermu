@@ -23,7 +23,7 @@ module vregfile_fpga #(
     input  logic [NumBanks-1:0][DataWidth-1:0]                       wbe_i     // bit enable
 );
 
-    (* ram_style = "distributed" *)
+    // (* ram_style = "distributed" *)
     logic [NumBanks-1:0][NumWords-1:0][DataWidth-1:0] mem_q;
 
     always_comb begin : read_ports

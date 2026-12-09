@@ -22,33 +22,24 @@ module vpu_vregfile
 
     localparam int unsigned NUM_FRAGS = VPU_VLEN / (VPU_N_IPU * ELEN);   // = number of banks
     localparam int unsigned NUM_FU    = 3;
-    localparam int unsigned N_RP      = 3;                               // read ports per bank
-    localparam int unsigned RP_VS1    = 0;
+    localparam int unsigned N_RP      = VPU_N_RPORTS;                    // read ports per bank
+    localparam int unsigned N_OP      = 3;                               // source operands per fragment
+    localparam int unsigned RP_VS1    = 0;                               // operand index (bit of the pending mask)
     localparam int unsigned RP_VS2    = 1;
-    localparam int unsigned RP_VD     = 2;                              
+    localparam int unsigned RP_VD     = 2;
     localparam int unsigned VREG_W    = $clog2(NRVREG);
+    localparam int unsigned PORT_W    = (N_RP > 1) ? $clog2(N_RP) : 1;
 
     ////////////////////////
     // Monitored FU state //
     ////////////////////////
 
+    // Write side: the fragment whose result is coming back
     vpu_decoded_t decoded_req [3];
 
     assign decoded_req[FU_VALU] = if_monitor_valu.exe_wrapper_result.instr_decoded;
     assign decoded_req[FU_VLSU] = if_monitor_vlsu.exe_wrapper_result.instr_decoded;
     assign decoded_req[FU_VSLD] = if_monitor_vsld.exe_wrapper_result.instr_decoded;
-
-    logic [4:0] raddr1 [3];
-
-    assign raddr1[FU_VALU] = if_monitor_valu.exe_wrapper_result.instr_fragment.dispatch_vs1;
-    assign raddr1[FU_VLSU] = if_monitor_vlsu.exe_wrapper_result.instr_fragment.dispatch_vs1;
-    assign raddr1[FU_VSLD] = if_monitor_vsld.exe_wrapper_result.instr_fragment.dispatch_vs1;
-
-    logic [4:0] raddr2 [3];
-
-    assign raddr2[FU_VALU] = if_monitor_valu.exe_wrapper_result.instr_fragment.dispatch_vs2;
-    assign raddr2[FU_VLSU] = if_monitor_vlsu.exe_wrapper_result.instr_fragment.dispatch_vs2;
-    assign raddr2[FU_VSLD] = if_monitor_vsld.exe_wrapper_result.instr_fragment.dispatch_vs2;
 
     logic [4:0] vd [3];
 
@@ -56,18 +47,38 @@ module vpu_vregfile
     assign vd[FU_VLSU] = if_monitor_vlsu.exe_wrapper_result.instr_fragment.dispatch_vd;
     assign vd[FU_VSLD] = if_monitor_vsld.exe_wrapper_result.instr_fragment.dispatch_vd;
 
-    dispatch_sideband_t issue_frag [3];
     dispatch_sideband_t res_frag [3];
-
-    assign issue_frag[FU_VALU] = if_monitor_valu.wrapper_exe_instr_issue.instr_fragment;
-    assign issue_frag[FU_VLSU] = if_monitor_vlsu.wrapper_exe_instr_issue.instr_fragment;
-    assign issue_frag[FU_VSLD] = if_monitor_vsld.wrapper_exe_instr_issue.instr_fragment;
 
     assign res_frag[FU_VALU] = if_monitor_valu.exe_wrapper_result.instr_fragment;
     assign res_frag[FU_VLSU] = if_monitor_vlsu.exe_wrapper_result.instr_fragment;
     assign res_frag[FU_VSLD] = if_monitor_vsld.exe_wrapper_result.instr_fragment;
 
-    // Read request valid
+    // Read side: the fragment the dispatcher presents for operand collection.
+    // On the cycle it issues it is the same fragment the FU receives.
+    logic [2:0]         rf_req;
+    vpu_decoded_t       rd_dec  [3];
+    dispatch_sideband_t rd_frag [3];
+
+    assign rf_req[FU_VALU]  = if_monitor_valu.wrapper_rf_req;
+    assign rf_req[FU_VLSU]  = if_monitor_vlsu.wrapper_rf_req;
+    assign rf_req[FU_VSLD]  = if_monitor_vsld.wrapper_rf_req;
+
+    assign rd_dec[FU_VALU]  = if_monitor_valu.wrapper_rf_issue.instr_decoded;
+    assign rd_dec[FU_VLSU]  = if_monitor_vlsu.wrapper_rf_issue.instr_decoded;
+    assign rd_dec[FU_VSLD]  = if_monitor_vsld.wrapper_rf_issue.instr_decoded;
+
+    assign rd_frag[FU_VALU] = if_monitor_valu.wrapper_rf_issue.instr_fragment;
+    assign rd_frag[FU_VLSU] = if_monitor_vlsu.wrapper_rf_issue.instr_fragment;
+    assign rd_frag[FU_VSLD] = if_monitor_vsld.wrapper_rf_issue.instr_fragment;
+
+    // All operands of the presented fragment available this cycle
+    logic [2:0] opnd_ready;
+
+    assign if_monitor_valu.rf_wrapper_opnd_ready = opnd_ready[FU_VALU];
+    assign if_monitor_vlsu.rf_wrapper_opnd_ready = opnd_ready[FU_VLSU];
+    assign if_monitor_vsld.rf_wrapper_opnd_ready = opnd_ready[FU_VSLD];
+
+    // Issue fired (FU takes the operands this cycle)
     logic [2:0] rf_re;
 
     assign rf_re[FU_VALU] = if_monitor_valu.wrapper_exe_instr_valid;
@@ -91,13 +102,13 @@ module vpu_vregfile
 
     typedef struct packed {
         logic              valid;
-        logic [VREG_W-1:0] vreg;
+        logic [VREG_W-1:0] vreg_vs;
         bank_idx_t         bank;
     } vrf_rreq_t;
 
     typedef struct packed {
         logic              valid;
-        logic [VREG_W-1:0] vreg;
+        logic [VREG_W-1:0] vreg_vd;
         bank_idx_t         bank;
         dw_t               wdata;
         dw_t               wbe;        // bit enable
@@ -108,8 +119,7 @@ module vpu_vregfile
         dw_t wbe;
     } vrf_wpayload_t;
 
-    vrf_rreq_t rreq [NUM_FU][N_RP];
-    logic      rgnt [NUM_FU][N_RP];
+    vrf_rreq_t rreq [NUM_FU][N_OP];
     vrf_wreq_t wreq [NUM_FU];
 
     // Request for row `bank` hits bank b (a single bank is always hit)
@@ -168,7 +178,7 @@ module vpu_vregfile
         return is_bitcount(req.is_mask, req.instr_enum) ? LOG2_EPF_W'(LOG2_DW) : get_lg_epf(req.eew_vd);
     endfunction
 
-    // Data + bit enable of one fragment write.
+    // Data and bit enable of one fragment write.
     // wbe = 0 keeps old contents (prestart, undisturbed tail/inactive, element of another step)
     function automatic vrf_wpayload_t write_payload(
         input vpu_decoded_t       req,
@@ -254,18 +264,75 @@ module vpu_vregfile
         return (NUM_FRAGS == 1) ? v0[0] : v0[bank_idx_t'(row_g0 >> LOG2_DW)];
     endfunction
 
-    //////////////////////
-    // Request building //
-    //////////////////////
+
+    ////////////////////////////////
+    // Request. Operand collector //
+    ////////////////////////////////
+
+    // Each presented fragment needs up to N_OP source rows. Every cycle the
+    // still-pending ones request a port of their bank; the granted ones are
+    // read and kept in opnd_q until the fragment issues. The fragment ready
+    // when nothing left pending after this cycle's grants: those operands
+    // go to the FU straight from the bank, the earlier ones from opnd_q.
+
+    opnd_mask_t  need     [NUM_FU];           // operands still to be read
+    opnd_mask_t  gnt      [NUM_FU];           // operands read this cycle
+    opnd_mask_t  done_q   [NUM_FU];           // operands already read into opnd_q
+    opnd_rows_t  opnd_q   [NUM_FU];
+
+
+    logic [PORT_W-1:0]         gnt_port [NUM_FU][N_OP]; // bank port that reads them
+    logic [$clog2(NUM_FU)-1:0] rreq_fu_q;               // FU with the highest priority this cycle
 
     always_comb begin : build_read_requests
         for (int fu = 0; fu < NUM_FU; fu++) begin
-            rreq[fu][RP_VS1] = '{valid: rf_re[fu] & decoded_req[fu].uses_vs1,    vreg: VREG_W'(raddr1[fu]), bank: issue_frag[fu].row_vs1};
-            rreq[fu][RP_VS2] = '{valid: rf_re[fu] & decoded_req[fu].uses_vs2,    vreg: VREG_W'(raddr2[fu]), bank: issue_frag[fu].row_vs2};
-            rreq[fu][RP_VD]  = '{valid: rf_re[fu] & decoded_req[fu].uses_vd_src, vreg: VREG_W'(vd[fu]),     bank: issue_frag[fu].row_vd};       // VSLD never uses
-            // N_RP read ports per bank: every request is served in the cycle it is made
-            for (int p = 0; p < N_RP; p++)
-                rgnt[fu][p] = rreq[fu][p].valid;
+            need[fu] = rf_req[fu] ? ({rd_dec[fu].uses_vd_src, rd_dec[fu].uses_vs2, rd_dec[fu].uses_vs1} & ~done_q[fu])
+                                  : '0;
+            rreq[fu][RP_VS1] = '{valid: need[fu][RP_VS1], vreg_vs: VREG_W'(rd_frag[fu].dispatch_vs1), bank: rd_frag[fu].row_vs1};
+            rreq[fu][RP_VS2] = '{valid: need[fu][RP_VS2], vreg_vs: VREG_W'(rd_frag[fu].dispatch_vs2), bank: rd_frag[fu].row_vs2};
+            rreq[fu][RP_VD]  = '{valid: need[fu][RP_VD],  vreg_vs: VREG_W'(rd_frag[fu].dispatch_vd),  bank: rd_frag[fu].row_vd};   // VSLD never uses
+        end
+    end
+
+    // Ports are handed out in order: FUs round-robin starting at rreq_fu_q (so no FU
+    // starves when two of them share a bank), then vs1, vs2, vd within a FU.
+    logic [NUM_FRAGS-1:0][N_RP-1:0][VREG_W-1:0] bank_raddr;
+
+    always_comb begin : read_port_arbiter
+        int unsigned used [NUM_FRAGS];
+        int unsigned fu, b;
+        for (int bk = 0; bk < NUM_FRAGS; bk++) begin
+            used[bk]       = 0;
+            bank_raddr[bk] = '0;
+        end
+        for (int k = 0; k < NUM_FU; k++) begin
+            fu = (int'(rreq_fu_q) + k) % NUM_FU;
+            for (int op = 0; op < N_OP; op++) begin
+                gnt[fu][op]      = 1'b0;
+                gnt_port[fu][op] = '0;
+                b = bank_of(rreq[fu][op].bank);
+                if (rreq[fu][op].valid && (used[b] < N_RP)) begin
+                    gnt[fu][op]              = 1'b1;
+                    gnt_port[fu][op]         = PORT_W'(used[b]);
+                    bank_raddr[b][used[b]]   = rreq[fu][op].vreg_vs;
+                    used[b]++;
+                end
+            end
+        end
+        for (int f = 0; f < NUM_FU; f++)
+            opnd_ready[f] = rf_req[f] && ((need[f] & ~gnt[f]) == '0);
+    end
+
+    // Fragment issued, or no longer presented (killed): start over
+    always_ff @(posedge clk_i or negedge rst_ni) begin : collector_state
+        if (!rst_ni) begin
+            rreq_fu_q <= '0;
+            for (int fu = 0; fu < NUM_FU; fu++)
+                done_q[fu] <= '0;
+        end else begin
+            rreq_fu_q <= (int'(rreq_fu_q) == NUM_FU - 1) ? '0 : rreq_fu_q + 1'b1;
+            for (int fu = 0; fu < NUM_FU; fu++)
+                done_q[fu] <= (!rf_req[fu] || rf_re[fu]) ? '0 : (done_q[fu] | gnt[fu]);
         end
     end
 
@@ -279,13 +346,13 @@ module vpu_vregfile
             row_g0 = (res_frag[fu].elem_base >> wr_lg_epf(decoded_req[fu])) << wr_lg_epf(decoded_req[fu]);
             v0_frag_wr[fu] = v0_frag_of(v0_q, row_g0);
             wpayload[fu] = write_payload(
-                decoded_req[fu],
-                wdata_i[fu] << (int'(res_frag[fu].sel_vd) * (DW >> decoded_req[fu].sh_vd)),
-                v0_frag_wr[fu],
-                res_frag[fu]
-            );
+                                decoded_req[fu],
+                                wdata_i[fu] << (int'(res_frag[fu].sel_vd) * (DW >> decoded_req[fu].sh_vd)),
+                                v0_frag_wr[fu],
+                                res_frag[fu]
+                            );
             wreq[fu] = '{valid: rf_we[fu] && res_frag[fu].vd_we && !decoded_req[fu].is_store,
-                         vreg:  VREG_W'(vd[fu]),
+                         vreg_vd:  VREG_W'(vd[fu]),
                          bank:  res_frag[fu].row_vd,
                          wdata: wpayload[fu].wdata,
                          wbe:   wpayload[fu].wbe};
@@ -296,22 +363,16 @@ module vpu_vregfile
     // Requests to bank ports //
     ////////////////////////////
 
-    logic [NUM_FRAGS-1:0][N_RP-1:0][VREG_W-1:0] bank_raddr;
+    // Read addresses come from read_port_arbiter
     logic [NUM_FRAGS-1:0][N_RP-1:0][DW-1:0]     bank_rdata;
     logic [NUM_FRAGS-1:0]                       bank_we;
     logic [NUM_FRAGS-1:0][VREG_W-1:0]           bank_waddr;
     logic [NUM_FRAGS-1:0][DW-1:0]               bank_wdata;
     logic [NUM_FRAGS-1:0][DW-1:0]               bank_wbe;
 
-    // One-hot AND-OR mux: each bank port takes the request of the FU that hits it
+    // One-hot AND-OR mux: the bank write port takes the request of the FU that hits it
     always_comb begin : bank_port_mux
         for (int b = 0; b < NUM_FRAGS; b++) begin
-            for (int p = 0; p < N_RP; p++) begin
-                bank_raddr[b][p] = '0;
-                for (int fu = 0; fu < NUM_FU; fu++)
-                    if (rreq[fu][p].valid && hits_bank(rreq[fu][p].bank, b))
-                        bank_raddr[b][p] |= rreq[fu][p].vreg;
-            end
             bank_we[b]    = 1'b0;
             bank_waddr[b] = '0;
             bank_wdata[b] = '0;
@@ -319,7 +380,7 @@ module vpu_vregfile
             for (int fu = 0; fu < NUM_FU; fu++) begin
                 if (wreq[fu].valid && hits_bank(wreq[fu].bank, b)) begin
                     bank_we[b]    |= 1'b1;
-                    bank_waddr[b] |= wreq[fu].vreg;
+                    bank_waddr[b] |= wreq[fu].vreg_vd;
                     bank_wdata[b] |= wreq[fu].wdata;
                     bank_wbe[b]   |= wreq[fu].wbe;
                 end
@@ -359,28 +420,43 @@ module vpu_vregfile
 
     // Apply mask to read data
 
-    dw_t rraw [NUM_FU][N_RP];
+    opnd_rows_t rlive_data [NUM_FU];   // row read from its bank this cycle
+    opnd_rows_t rraw_data  [NUM_FU];   // operand row: this cycle's read, or the one collected earlier
 
     always_comb begin : read_data
         for (int fu = 0; fu < NUM_FU; fu++) begin
-            for (int p = 0; p < N_RP; p++)
-                rraw[fu][p] = bank_rdata[bank_of(rreq[fu][p].bank)][p];
+                rlive_data[fu].vs1 = bank_rdata[bank_of(rreq[fu][RP_VS1].bank)][gnt_port[fu][RP_VS1]];
+                rlive_data[fu].vs2 = bank_rdata[bank_of(rreq[fu][RP_VS2].bank)][gnt_port[fu][RP_VS2]];
+                rlive_data[fu].vd  = bank_rdata[bank_of(rreq[fu][RP_VD ].bank)][gnt_port[fu][RP_VD ]];
+                
+                rraw_data[fu].vs1  = gnt[fu].vs1 ? rlive_data[fu].vs1 : opnd_q[fu].vs1;
+                rraw_data[fu].vs2  = gnt[fu].vs2 ? rlive_data[fu].vs2 : opnd_q[fu].vs2;
+                rraw_data[fu].vd   = gnt[fu].vd  ? rlive_data[fu].vd  : opnd_q[fu].vd;
 
             // vs1
-            rdata1_o[fu] = rraw[fu][RP_VS1];
-            if (!decoded_req[fu].is_reduction && !decoded_req[fu].is_mask) begin
-                rdata1_o[fu] = row_slice(rraw[fu][RP_VS1], decoded_req[fu].sh_vs1, issue_frag[fu].sel_vs1) &
-                               active_elements_mask(decoded_req[fu], decoded_req[fu].eew_vs1,
-                                                    issue_frag[fu].elem_base, issue_frag[fu].elements);
+            rdata1_o[fu] = rraw_data[fu].vs1;
+            if (!rd_dec[fu].is_reduction && !rd_dec[fu].is_mask) begin
+                rdata1_o[fu] = row_slice(rraw_data[fu].vs1, rd_dec[fu].sh_vs1, rd_frag[fu].sel_vs1) &
+                               active_elements_mask(rd_dec[fu], rd_dec[fu].eew_vs1,
+                                                    rd_frag[fu].elem_base, rd_frag[fu].elements);
             end
             // vs2
-            rdata2_o[fu] = row_slice(rraw[fu][RP_VS2], decoded_req[fu].sh_vs2, issue_frag[fu].sel_vs2);
-            if (!decoded_req[fu].is_mask) begin
-                rdata2_o[fu] &= active_elements_mask(decoded_req[fu], decoded_req[fu].eew_vs2,
-                                                     issue_frag[fu].elem_base, issue_frag[fu].elements);
+            rdata2_o[fu] = row_slice(rraw_data[fu].vs2, rd_dec[fu].sh_vs2, rd_frag[fu].sel_vs2);
+            if (!rd_dec[fu].is_mask) begin
+                rdata2_o[fu] &= active_elements_mask(rd_dec[fu], rd_dec[fu].eew_vs2,
+                                                     rd_frag[fu].elem_base, rd_frag[fu].elements);
             end
             // vs3/vd
-            rdata_vd_o[fu] = rraw[fu][RP_VD];
+            rdata_vd_o[fu] = rraw_data[fu].vd;
+        end
+    end
+
+    // Collected operand rows
+    always_ff @(posedge clk_i) begin : operand_buffers
+        for (int fu = 0; fu < NUM_FU; fu++) begin
+            if (gnt[fu].vs1) opnd_q[fu].vs1 <= rlive_data[fu].vs1;
+            if (gnt[fu].vs2) opnd_q[fu].vs2 <= rlive_data[fu].vs2;
+            if (gnt[fu].vd)  opnd_q[fu].vd  <= rlive_data[fu].vd;           
         end
     end
 
@@ -397,10 +473,6 @@ module vpu_vregfile
     // v0 shadow must match v0 in the banks
     assert property (@(posedge clk_i) disable iff (!rst_ni) (v0_q === vreg[0]))
         else $error("VRF v0 shadow differs from v0");
-
-    ///////////////////
-    // X detection   //
-    ///////////////////
 
     // Each check covers only the bits that are actually consumed, so an unused
     // operand, a stale tail or a byte that is not written cannot trigger it.
@@ -467,21 +539,30 @@ module vpu_vregfile
     for (genvar fu = 0; fu < NUM_FU; fu++) begin : gen_x_asserts
 
         assert property (@(posedge clk_i) disable iff (!rst_ni)
-            (rf_re[fu] && decoded_req[fu].uses_vs1) |->
-                !$isunknown(rdata1_o[fu] & rd1_used_bits(decoded_req[fu])))
+            (rf_re[fu] && rd_dec[fu].uses_vs1) |->
+                !$isunknown(rdata1_o[fu] & rd1_used_bits(rd_dec[fu])))
             else $error("VRF %s: X on rdata1_o (v%0d row %0d): %h", FU_NAME[fu],
-                        raddr1[fu], issue_frag[fu].row_vs1, rdata1_o[fu]);
+                        rd_frag[fu].dispatch_vs1, rd_frag[fu].row_vs1, rdata1_o[fu]);
 
         assert property (@(posedge clk_i) disable iff (!rst_ni)
-            (rf_re[fu] && decoded_req[fu].uses_vs2) |-> !$isunknown(rdata2_o[fu]))
+            (rf_re[fu] && rd_dec[fu].uses_vs2) |-> !$isunknown(rdata2_o[fu]))
             else $error("VRF %s: X on rdata2_o (v%0d row %0d): %h", FU_NAME[fu],
-                        raddr2[fu], issue_frag[fu].row_vs2, rdata2_o[fu]);
+                        rd_frag[fu].dispatch_vs2, rd_frag[fu].row_vs2, rdata2_o[fu]);
 
         assert property (@(posedge clk_i) disable iff (!rst_ni)
-            (rf_re[fu] && decoded_req[fu].uses_vd_src) |->
-                !$isunknown(rdata_vd_o[fu] & vd_body_bits(decoded_req[fu], issue_frag[fu])))
+            (rf_re[fu] && rd_dec[fu].uses_vd_src) |->
+                !$isunknown(rdata_vd_o[fu] & vd_body_bits(rd_dec[fu], rd_frag[fu])))
             else $error("VRF %s: X on rdata_vd_o body (v%0d row %0d): %h", FU_NAME[fu],
-                        vd[fu], issue_frag[fu].row_vd, rdata_vd_o[fu]);
+                        rd_frag[fu].dispatch_vd, rd_frag[fu].row_vd, rdata_vd_o[fu]);
+
+        // The FU only issues with every operand collected
+        assert property (@(posedge clk_i) disable iff (!rst_ni) rf_re[fu] |-> opnd_ready[fu])
+            else $error("VRF %s: issued before its operands were collected", FU_NAME[fu]);
+
+        // A presented fragment stays put until it issues (collected rows belong to it)
+        assert property (@(posedge clk_i) disable iff (!rst_ni)
+            (rf_req[fu] && !rf_re[fu]) |=> (!rf_req[fu] || $stable(rd_frag[fu])))
+            else $error("VRF %s: presented fragment changed before issue", FU_NAME[fu]);
 
         assert property (@(posedge clk_i) disable iff (!rst_ni)
             wreq[fu].valid |-> !$isunknown(wpayload[fu].wbe))
@@ -500,24 +581,18 @@ module vpu_vregfile
                         FU_NAME[fu], vd[fu], res_frag[fu].row_vd, v0_frag_wr[fu]);
     end
 
-    // A bank is accessed by one FU at a time: the port muxes rely on it
-    logic [NUM_FRAGS-1:0][NUM_FU-1:0] bank_rd_fus, bank_wr_fus;
+    // A bank is written by one FU at a time: the write port mux relies on it
+    // (reads are arbitrated by read_port_arbiter)
+    logic [NUM_FRAGS-1:0][NUM_FU-1:0] bank_wr_fus;
 
     always_comb begin
-        bank_rd_fus = '0;
         bank_wr_fus = '0;
-        for (int b = 0; b < NUM_FRAGS; b++) begin
-            for (int fu = 0; fu < NUM_FU; fu++) begin
-                for (int p = 0; p < N_RP; p++)
-                    if (rreq[fu][p].valid && hits_bank(rreq[fu][p].bank, b)) bank_rd_fus[b][fu] = 1'b1;
+        for (int b = 0; b < NUM_FRAGS; b++)
+            for (int fu = 0; fu < NUM_FU; fu++)
                 if (wreq[fu].valid && hits_bank(wreq[fu].bank, b)) bank_wr_fus[b][fu] = 1'b1;
-            end
-        end
     end
 
     for (genvar b = 0; b < NUM_FRAGS; b++) begin : gen_bank_asserts
-        assert property (@(posedge clk_i) disable iff (!rst_ni) $onehot0(bank_rd_fus[b]))
-            else $error("VRF bank %0d read by more than one FU (fus=%b)", b, bank_rd_fus[b]);
         assert property (@(posedge clk_i) disable iff (!rst_ni) $onehot0(bank_wr_fus[b]))
             else $error("VRF bank %0d written by more than one FU (fus=%b)", b, bank_wr_fus[b]);
     end

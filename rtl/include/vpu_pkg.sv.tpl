@@ -29,6 +29,9 @@ package vpu_pkg;
     // Number of Integer Processing Units [DESIGN]
     localparam int unsigned VPU_N_IPU = @VPU_N_IPU@;             
 
+    // Number of read ports per vector register file bank. Min 1. [DESIGN]
+    localparam int unsigned VPU_N_RPORTS = @VPU_N_RPORTS@;
+
     // Datapath width
     typedef logic [VPU_N_IPU*ELEN-1:0] dw_t;
 
@@ -171,13 +174,6 @@ package vpu_pkg;
     localparam int unsigned FU_VLSU = 1;
     localparam int unsigned FU_VSLD = 2;
     localparam int unsigned MAX_INFLIGHT  = 3;
- 
-    typedef enum logic [1:0] {
-        STALL_NONE     = 2'b00,
-        STALL_HAZARD   = 2'b01,
-        STALL_STRUCT   = 2'b10,
-        STALL_BOTH     = 2'b11
-    } stall_reason_e;
 
     // Derived constants
     localparam int unsigned DW            = VPU_N_IPU * XLEN;
@@ -210,6 +206,18 @@ package vpu_pkg;
         logic [SEL_W-1:0]        sel_vs1;
         logic [SEL_W-1:0]        sel_vs2;        
     } dispatch_sideband_t;
+
+    typedef struct packed {
+        logic vd;
+        logic vs2;
+        logic vs1;
+    } opnd_mask_t;   
+
+    typedef struct packed {
+        dw_t  vd;
+        dw_t  vs2;
+        dw_t  vs1;
+    } opnd_rows_t;   
 
     // Mask-type op whose fragments are counted in bits (one DW-bit row per fragment).
     function automatic logic is_bitcount(logic is_mask, vec_instr_e instr);

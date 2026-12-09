@@ -183,7 +183,7 @@ import vpu_pkg::*;
                 rr_q            <= rr_d;
                 eew_q           <= eew_d;
                 element_bytes_q <= element_bytes_d;
-                data_q          <= data_i;
+                if (instr_req.is_store) data_q <= data_i;
                 complete_q      <= '{default: 1'b0};
                 store_pos_q     <= '{default: '0};
                 load_pos_q      <= '{default: '0};

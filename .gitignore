@@ -2,6 +2,7 @@
 rtl/vendor/obione/
 rtl/*.md
 build/
+doc/
 sw/build/
 tb/vpu_vregfile.sv
 tb/tb_vpu_obi_lsu_top.sv

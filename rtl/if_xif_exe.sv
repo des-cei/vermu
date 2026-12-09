@@ -19,6 +19,14 @@ interface if_xif_exe;
     logic                wrapper_exe_recv_result_ready;// ready to receive result
     vpu_issue_fifo_res_t exe_wrapper_result;
 
+    // Operand collection (dispatcher <-> register file).
+    // The next fragment is presented to the register file before it is issued, so its
+    // operands can be read over several cycles. The FU payload above keeps the last
+    // issued fragment until the issue fires (results in flight still refer to it).
+    logic                wrapper_rf_req;               // fragment presented, hazards cleared
+    vpu_compl_issue_t    wrapper_rf_issue;             // the presented fragment
+    logic                rf_wrapper_opnd_ready;        // all its operands available this cycle
+
     modport exe_unit (    // Execution unit point of view
         input  wrapper_exe_instr_valid,
         input  wrapper_exe_instr_issue,
@@ -32,14 +40,20 @@ interface if_xif_exe;
         output wrapper_exe_instr_issue,
         input  exe_wrapper_recv_instr_ready,
         output wrapper_exe_recv_result_ready,
-        input  exe_wrapper_result
+        input  exe_wrapper_result,
+        output wrapper_rf_req,
+        output wrapper_rf_issue,
+        input  rf_wrapper_opnd_ready
     );
 
-    modport register_file (     // Monitor ongoing instructions 
+    modport register_file (     // Monitor ongoing instructions
         input  wrapper_exe_instr_valid,
         input  wrapper_exe_instr_issue,
         input  wrapper_exe_recv_result_ready,
-        input  exe_wrapper_result
+        input  exe_wrapper_result,
+        input  wrapper_rf_req,
+        input  wrapper_rf_issue,
+        output rf_wrapper_opnd_ready
     );
 
 endinterface //if_xif_exe

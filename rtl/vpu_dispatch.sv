@@ -30,9 +30,7 @@ module vpu_dispatch
         logic                       valid;
         logic [4:0]                 vd_base;
         logic [4:0]                 vs1_base;
-        logic [4:0]                 vs2_base;
-        // logic [XLEN-1:0]            rs1_base;
-        // logic [3:0]                 emul_val;       
+        logic [4:0]                 vs2_base;     
         logic [3:0]                 emul_vd_val;    // vd group (hazard range)
         logic [FRAG_CNT_W-1:0]      total_frags;    
         logic                       uses_vs1;
@@ -68,6 +66,11 @@ module vpu_dispatch
     logic [MAX_INFLIGHT-1:0]                fu_recv_instr_ready; // FU ready for next fragment
     vpu_issue_fifo_res_t [MAX_INFLIGHT-1:0] fu_result;           // FU result (per fragment)
 
+    // Operand collection: fragment presented to the VRF, and its operands ready
+    logic             [MAX_INFLIGHT-1:0] slot_req;
+    vpu_compl_issue_t [MAX_INFLIGHT-1:0] rf_issue;
+    logic             [MAX_INFLIGHT-1:0] rf_opnd_ready;
+
     // Completed last fragments wait here until all older instructions have
     // completed and the result FIFO can accept them.
     logic              [MAX_INFLIGHT-1:0]    result_pending_q, result_pending_d;
@@ -84,6 +87,9 @@ module vpu_dispatch
     assign fu_valu.wrapper_exe_recv_result_ready = ~x_fifo_res_full_i && !result_pending_q[FU_VALU];
     assign fu_recv_instr_ready[FU_VALU]          = fu_valu.exe_wrapper_recv_instr_ready;
     assign fu_result[FU_VALU]                    = fu_valu.exe_wrapper_result;
+    assign fu_valu.wrapper_rf_req                = slot_req[FU_VALU];
+    assign fu_valu.wrapper_rf_issue              = rf_issue[FU_VALU];
+    assign rf_opnd_ready[FU_VALU]                = fu_valu.rf_wrapper_opnd_ready;
 
     // VLSU 
     assign fu_vlsu.wrapper_exe_instr_valid       = fu_instr_valid[FU_VLSU];
@@ -91,6 +97,9 @@ module vpu_dispatch
     assign fu_vlsu.wrapper_exe_recv_result_ready = ~x_fifo_res_full_i && !result_pending_q[FU_VLSU];
     assign fu_recv_instr_ready[FU_VLSU]          = fu_vlsu.exe_wrapper_recv_instr_ready;
     assign fu_result[FU_VLSU]                    = fu_vlsu.exe_wrapper_result;
+    assign fu_vlsu.wrapper_rf_req                = slot_req[FU_VLSU];
+    assign fu_vlsu.wrapper_rf_issue              = rf_issue[FU_VLSU];
+    assign rf_opnd_ready[FU_VLSU]                = fu_vlsu.rf_wrapper_opnd_ready;
 
     // VSLD 
     assign fu_vsld.wrapper_exe_instr_valid       = fu_instr_valid[FU_VSLD];
@@ -98,6 +107,9 @@ module vpu_dispatch
     assign fu_vsld.wrapper_exe_recv_result_ready = ~x_fifo_res_full_i && !result_pending_q[FU_VSLD];
     assign fu_recv_instr_ready[FU_VSLD]          = fu_vsld.exe_wrapper_recv_instr_ready;
     assign fu_result[FU_VSLD]                    = fu_vsld.exe_wrapper_result;
+    assign fu_vsld.wrapper_rf_req                = slot_req[FU_VSLD];
+    assign fu_vsld.wrapper_rf_issue              = rf_issue[FU_VSLD];
+    assign rf_opnd_ready[FU_VSLD]                = fu_vsld.rf_wrapper_opnd_ready;
 
     function automatic logic [FRAG_CNT_W-1:0] calc_total_frags(
         input logic       is_mask,
@@ -375,18 +387,9 @@ module vpu_dispatch
                              FRAG_CNT_W'(FRAGS_PER_REG)  + 
                              FRAG_CNT_W'(view[s].row_vs1);
 
-                        if (!slot_q[p].frag_done_mask[fg]) slot_hazard[s] = 1'b1;
-
-                        // $display("%0t fg=%0d qmask=%b dmask=%b wb_valid=%0b wb_frag=%0d",
-                        //     $time,
-                        //     fg,
-                        //     slot_q[p].frag_done_mask,
-                        //     slot_d[p].frag_done_mask,
-                        //     wb_valid[p],
-                        //     wb_frag[p]);
-
-                        // $display("%0t: RAW vs1, s=%0d p=%0d fg of p's=%0d view[s].vs1=%0d vd_base=%0d frag_in_reg=%0d FRAGS_PER_REG=%0d lmul=%0d",
-                        //     $time, s, p, fg, view[s].vs1, slot_q[p].vd_base, frag_in_reg[s], FRAGS_PER_REG, slot_q[p].emul_vd_val);
+                        if (!slot_q[p].frag_done_mask[fg]) begin
+                            slot_hazard[s] = 1'b1;
+                        end
                     end
                 end
 
@@ -402,9 +405,6 @@ module vpu_dispatch
 
                         if (!slot_q[p].frag_done_mask[fg]) begin
                             slot_hazard[s] = 1'b1;
-
-                            // $display("%0t: RAW vs2, s=%0d p=%0d fg=%0d view[s].vs2=%0d vd_base=%0d frag_in_reg=%0d lmul=%0d",
-                            //     $time, s, p, fg, view[s].vs2, slot_q[p].vd_base, frag_in_reg[s], slot_q[p].emul_vd_val);
                         end
                     end
                 end
@@ -420,9 +420,6 @@ module vpu_dispatch
                              FRAG_CNT_W'(view[s].row_vd);
                         if (!slot_q[p].frag_done_mask[fg]) begin
                             slot_hazard[s] = 1'b1;
-
-                            // $display("%0t: RAW vd_src, s=%0d p=%0d fg=%0d view[s].vd=%0d vd_base=%0d frag_in_reg=%0d lmul=%0d",
-                            //     $time, s, p, fg, view[s].vd, slot_q[p].vd_base, frag_in_reg[s], slot_q[p].emul_vd_val);
                         end
                     end
                 end
@@ -438,28 +435,8 @@ module vpu_dispatch
 
                     if (!slot_q[p].frag_done_mask[fg]) begin
                         slot_hazard[s] = 1'b1;
-                        
-                        // $display("%0t: WAW, s=%0d p=%0d fg=%0d cur_vd=%0d vd_base=%0d frag_in_reg=%0d lmul=%0d",
-                        //         $time, s, p, fg, view[s].vd, slot_q[p].vd_base, frag_in_reg[s], slot_q[p].emul_vd_val);
-                        // $display(
-                        //     "WAW: s=%0d p=%0d s_id=%0d p_id=%0d next_frag_s=%0d next_frag_p=%0d",
-                        //     s, p,
-                        //     slot_q[s].x_id,
-                        //     slot_q[p].x_id,
-                        //     slot_q[s].next_frag,
-                        //     slot_q[p].next_frag
-                        // );
                     end
                 end
-
-                // $display(
-                //     "%0t: next_frag=%0d total_frags=%0d wb_frag=%0d wb_valid=%0b",
-                //     $time,
-                //     slot_q[p].next_frag,
-                //     slot_q[p].total_frags,
-                //     wb_frag[p],
-                //     wb_valid[p]
-                // );
 
             end // for p
         end // for s
@@ -476,16 +453,22 @@ module vpu_dispatch
         fu_instr_valid = '0;
         fu_instr_issue = fu_instr_issue_q;
         fu_instr_issue_d = fu_instr_issue_q;
+        rf_issue = fu_instr_issue_q;
         dispatch_last = '0;
 
         for (int i = 0; i < MAX_INFLIGHT; i++) begin
-            slot_issue_en[i] = slot_q[i].valid
-                             && (slot_q[i].next_frag < slot_q[i].total_frags)
-                             && !slot_hazard[i]
-                             && fu_recv_instr_ready[i];
+            // Fragment ready to go: presented to the VRF for operand collection
+            slot_req[i] = slot_q[i].valid
+                        && (slot_q[i].next_frag < slot_q[i].total_frags)
+                        && !slot_hazard[i];
+
+            // Issue fires once the FU is ready and the VRF has all its operands
+            slot_issue_en[i] = slot_req[i]
+                             && fu_recv_instr_ready[i]
+                             && rf_opnd_ready[i];
 
             fu_instr_valid[i] = slot_issue_en[i];
-            if (slot_issue_en[i]) begin
+            if (slot_req[i]) begin
                 automatic sew_e esew = slot_q[i].decoded.eew;
 
                 // Fragment index for data allocation in functional units
@@ -504,11 +487,8 @@ module vpu_dispatch
                 dispatch_last[i].vd_frag      = view[i].vd_frag;
                 dispatch_last[i].vd_frag_done = view[i].vd_frag_done;
                 dispatch_last[i].vd_we        = view[i].vd_we;
-                // dispatch_last[i].elem_base    = is_bitcount(slot_q[i].decoded.is_mask, slot_q[i].decoded.instr_enum)
-                //                                             ? vl_t'(frag_idx[i]) * vl_t'(DW)       // bit space
-                //                                             : vl_t'(frag_idx[i]) * calc_epf(esew); // element space
                 dispatch_last[i].elem_base    = is_bitcount(slot_q[i].decoded.is_mask, slot_q[i].decoded.instr_enum)
-                                                            ? vl_t'(frag_idx[i]) * vl_t'(DW)       // bit space
+                                                            ? vl_t'(frag_idx[i]) * vl_t'(DW)          // bit space
                                                             : vl_t'(frag_idx[i]) << get_lg_epf(esew); // element space
                 dispatch_last[i].elements     = calc_elements_for_frag(slot_q[i].decoded.is_mask, slot_q[i].decoded.vl, esew,
                                                 slot_q[i].decoded.instr_enum, frag_idx[i]);
@@ -516,12 +496,16 @@ module vpu_dispatch
 
                 // Start from stored metadata
                 issue = slot_q[i].issue_meta;
-                
-                fu_instr_issue[i].instr_issue    = issue;
-                fu_instr_issue[i].instr_decoded  = slot_q[i].decoded;
-                fu_instr_issue[i].instr_fragment = dispatch_last[i];
 
-                fu_instr_issue_d[i] = fu_instr_issue[i];
+                rf_issue[i].instr_issue    = issue;
+                rf_issue[i].instr_decoded  = slot_q[i].decoded;
+                rf_issue[i].instr_fragment = dispatch_last[i];
+            end
+
+            // The FU payload only moves on to the new fragment when it is issued
+            if (slot_issue_en[i]) begin
+                fu_instr_issue[i]   = rf_issue[i];
+                fu_instr_issue_d[i] = rf_issue[i];
             end
         end
     end
@@ -555,17 +539,13 @@ module vpu_dispatch
 
         new_slot_free = !slot_q[new_fu_id].valid && !result_pending_q[new_fu_id];
 
-        // dispatch_fire = disp_valid_i && new_slot_free && !new_waw;
-        // dispatch_fire = disp_valid_i && new_slot_free;
         dispatch_fire = disp_valid_i && new_slot_free && 
                         (disp_decoded_i.fmt != FMT_OPCFG_CSRRCI) &&
-                        // ((disp_decoded_i.major_opcode == OPCODE_OP_V) || (disp_decoded_i.major_opcode == OPCODE_LOAD) || (disp_decoded_i.major_opcode == OPCODE_STORE)) &&
                         (disp_decoded_i.major_opcode != OPCODE_SYSTEM);
     end
 
     assign disp_ready_o = dispatch_fire;
     assign disp_empty_o = !(|slot_valid) && !(|result_pending_q);
-    // assign disp_empty_o =!(|slot_issue_en) && !(|result_pending_q);
 
     //////////////////////
     // Next-state logic //
@@ -601,14 +581,6 @@ module vpu_dispatch
 
             if (wb_valid[i] && wb_is_last[i])
                 slot_d[i].valid = 1'b0;
-            
-                // $display("%0t: wb_valid=%0b wb_frag=%0d mask(before)=%b mask(after)=%b, total_frags_q=%0d",
-                //     $time,
-                //     wb_valid[i],
-                //     wb_frag[i],
-                //     slot_q[i].frag_done_mask,
-                //     slot_d[i].frag_done_mask,
-                //     slot_q[i].total_frags,);
         end
 
         // Advance next_frag when this cycle's issue was accepted
@@ -623,9 +595,9 @@ module vpu_dispatch
             logic [3:0] lv, lv_vd;
             sew_e veew;
             // TODO: consider whole load/store instr
-            lv   = vlmul_to_val(disp_decoded_i.emul, disp_issue_i.instr_issue.req.instr[17:15], (disp_decoded_i.instr_enum == VMVNRR_V)); 
+            lv    = vlmul_to_val(disp_decoded_i.emul, disp_issue_i.instr_issue.req.instr[17:15], (disp_decoded_i.instr_enum == VMVNRR_V)); 
             lv_vd = vlmul_to_val(disp_decoded_i.emul_vd, disp_issue_i.instr_issue.req.instr[17:15], (disp_decoded_i.instr_enum == VMVNRR_V));
-            veew = disp_decoded_i.eew;
+            veew  = disp_decoded_i.eew;
 
             slot_d[new_fu_id].valid          = 1'b1;
             slot_d[new_fu_id].vd_base        = (disp_decoded_i.major_opcode == OPCODE_STORE) ? disp_decoded_i.vs3 : disp_decoded_i.vd;

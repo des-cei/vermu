@@ -8,7 +8,7 @@ import rvv_instr_pkg::*;
 import vpu_pkg::*;
 #(
     // CVXIF Types
-    parameter  int unsigned NrRgprPorts         = 3,
+    parameter  int unsigned NrRgprPorts         = 2,
     parameter  int unsigned XLEN                = 32,
     parameter  type         readregflags_t      = logic,
     parameter  type         writeregflags_t     = logic,

@@ -3,21 +3,22 @@
 ########################################
 # User-facing configuration
 ########################################
-PYTHON ?= python3
-PROJECT ?= vpu_compiler
-CORE_NAME ?= ceimmupm:accelerators:vermu
-FUSESOC_TARGET ?= default
-BUILD_DIR ?= build
-VPU_N_IPU ?= 1
-VPU_VLEN ?= 128
-VPU_PKG_TEMPLATE ?= rtl/include/vpu_pkg.sv.tpl
+PYTHON            ?= python3
+PROJECT           ?= vpu_compiler
+CORE_NAME         ?= ceimmupm:accelerators:vermu
+FUSESOC_TARGET    ?= default
+BUILD_DIR         ?= build
+VPU_N_IPU         ?= 1
+VPU_VLEN          ?= 128
+VPU_N_RPORTS      ?= 1
+VPU_PKG_TEMPLATE  ?= rtl/include/vpu_pkg.sv.tpl
 VPU_PKG_GENERATED ?= $(BUILD_DIR)/generated/vpu_pkg.sv
 # SIM_DIR = $(shell find $(BUILD_DIR) -maxdepth 1 -type d -name '*vermu*' 2>/dev/null | sort -V | head -n 1)/sim-modelsim
 SIM_BASE_DIR = $(shell find $(BUILD_DIR) -maxdepth 1 -type d -name '*vermu*' 2>/dev/null | sort -V | head -n 1)
 SIM_DIR ?= $(or $(wildcard $(SIM_BASE_DIR)/$(FUSESOC_TARGET)-modelsim),$(wildcard $(SIM_BASE_DIR)/sim-modelsim),$(firstword $(wildcard $(SIM_BASE_DIR)/*-modelsim)))
-STIM ?= sw/build/stimulus.txt
-ASM ?= sw/build/main.S
-TB_TOP ?= tb_vpu_top
+STIM    ?= sw/build/stimulus.txt
+ASM     ?= sw/build/main.S
+TB_TOP  ?= tb_vpu_top
 TB_FILE ?= tb/$(TB_TOP).sv
 
 # Resolve paths from this Makefile, but allow a parent project to override them.
@@ -27,10 +28,10 @@ ROOT_DIR ?= $(MODULE_DIR)
 ########################################
 # Toolchain and tool commands
 ########################################
-RISCV_GCC ?= riscv32-unknown-elf-gcc
+RISCV_GCC 	  ?= riscv32-unknown-elf-gcc
 RISCV_OBJDUMP ?= riscv32-unknown-elf-objdump
-FUSESOC ?= fusesoc
-QUESTA_VLOG ?= vlog
+FUSESOC       ?= fusesoc
+QUESTA_VLOG   ?= vlog
 # QUESTA_VLIB ?= vlib
 
 ########################################
@@ -46,13 +47,12 @@ endif
 # Build configuration
 ########################################
 PROJECT_DIR := sw/$(PROJECT)
-#SRC := $(or $(wildcard $(PROJECT_DIR)/main.c), $(SW_DIR)/tb/$(PROJECT).c)
-SRC := $(or $(wildcard $(PROJECT_DIR)/main.c), sw/tb/$(PROJECT).c)
-OBJ := sw/build/main.o
+SRC         := $(or $(wildcard $(PROJECT_DIR)/main.c), sw/tb/$(PROJECT).c)
+OBJ         := sw/build/main.o
 WAVE_DO ?= $(if $(strip $(WAVE)),$(if $(findstring /,$(WAVE)),$(WAVE),tb/$(WAVE)),tb/wave.do)
-MARCH := rv32imc_zve32x_zvl128b
-MABI := ilp32
-CFLAGS := -O2 -march=$(MARCH) -mabi=$(MABI) -I$(PROJECT_DIR) -Isw/include
+MARCH   := rv32imc_zve32x_zvl128b
+MABI    := ilp32
+CFLAGS  := -O2 -march=$(MARCH) -mabi=$(MABI) -I$(PROJECT_DIR) -Isw/include
 EXTRA_CORES_ROOTS ?=
 FUSESOC_ROOT_FLAGS = --cores-root $(MODULE_DIR) $(addprefix --cores-root ,$(EXTRA_CORES_ROOTS))
 
@@ -80,6 +80,7 @@ help:
 	@echo "  QUESTA_LICENSE=<lic>	Optional, only if you want to force a license file"
 	@echo "  VPU_N_IPU=<number> 	Number of integer processing units (default: 1)"
 	@echo "  VPU_VLEN=<bits>   		Vector register length in bits (default: 128)"
+	@echo "  VPU_N_RPORTS=<number> 	Read ports per vector register file bank (default: 1)"
 
 check-tools:
 	@echo "Checking tools and their resolved paths:"
@@ -93,11 +94,12 @@ check-tools:
 generate-vpu-pkg:
 	@case "$(VPU_N_IPU)" in ''|*[!0-9]*|0) echo "Error: VPU_N_IPU must be a positive integer"; exit 1;; esac
 	@case "$(VPU_VLEN)" in ''|*[!0-9]*|0) echo "Error: VPU_VLEN must be a positive integer"; exit 1;; esac
+	@case "$(VPU_N_RPORTS)" in ''|*[!0-9]*|0) echo "Error: VPU_N_RPORTS must be a positive integer"; exit 1;; esac
 	@test $$((VPU_VLEN % 8)) -eq 0 || (echo "Error: VPU_VLEN must be divisible by 8"; exit 1)
 	@test -f $(VPU_PKG_TEMPLATE) || (echo "Error: package template not found: $(VPU_PKG_TEMPLATE)"; exit 1)
 	@mkdir -p $(dir $(VPU_PKG_GENERATED))
-	@sed -e 's/@VPU_N_IPU@/$(VPU_N_IPU)/g' -e 's/@VPU_VLEN@/$(VPU_VLEN)/g' $(VPU_PKG_TEMPLATE) > $(VPU_PKG_GENERATED)
-	@echo "Generated $(VPU_PKG_GENERATED) (VPU_N_IPU=$(VPU_N_IPU), VPU_VLEN=$(VPU_VLEN))"
+	@sed -e 's/@VPU_N_IPU@/$(VPU_N_IPU)/g' -e 's/@VPU_VLEN@/$(VPU_VLEN)/g' -e 's/@VPU_N_RPORTS@/$(VPU_N_RPORTS)/g' $(VPU_PKG_TEMPLATE) > $(VPU_PKG_GENERATED)
+	@echo "Generated $(VPU_PKG_GENERATED) (VPU_N_IPU=$(VPU_N_IPU), VPU_VLEN=$(VPU_VLEN), VPU_N_RPORTS=$(VPU_N_RPORTS))"
 
 build-sw:
 	@echo "--> Building sw..."
