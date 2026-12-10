@@ -305,11 +305,14 @@ module vpu_vregfile
             used[bk]       = 0;
             bank_raddr[bk] = '0;
         end
+        for (int f = 0; f < NUM_FU; f++) begin
+            gnt[f] = '0;
+            for (int op = 0; op < N_OP; op++)
+                gnt_port[f][op] = '0;
+        end
         for (int k = 0; k < NUM_FU; k++) begin
             fu = (int'(rreq_fu_q) + k) % NUM_FU;
             for (int op = 0; op < N_OP; op++) begin
-                gnt[fu][op]      = 1'b0;
-                gnt_port[fu][op] = '0;
                 b = bank_of(rreq[fu][op].bank);
                 if (rreq[fu][op].valid && (used[b] < N_RP)) begin
                     gnt[fu][op]              = 1'b1;
