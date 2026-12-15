@@ -27,6 +27,13 @@ interface if_xif_exe;
     vpu_compl_issue_t    wrapper_rf_issue;             // the presented fragment
     logic                rf_wrapper_opnd_ready;        // all its operands available this cycle
 
+    // Write-back (register file -> dispatcher).
+    // Each bank has one write port, so a result can wait in the register file's
+    // write buffer before it reaches the bank.
+    logic                rf_wrapper_wr_ready;          // FU write buffer free: the FU may issue
+    logic                rf_wrapper_wb_valid;          // a result is in the VRF (or needs no write)
+    dispatch_sideband_t  rf_wrapper_wb_frag;           // fragment of that result
+
     modport exe_unit (    // Execution unit point of view
         input  wrapper_exe_instr_valid,
         input  wrapper_exe_instr_issue,
@@ -43,7 +50,10 @@ interface if_xif_exe;
         input  exe_wrapper_result,
         output wrapper_rf_req,
         output wrapper_rf_issue,
-        input  rf_wrapper_opnd_ready
+        input  rf_wrapper_opnd_ready,
+        input  rf_wrapper_wr_ready,
+        input  rf_wrapper_wb_valid,
+        input  rf_wrapper_wb_frag
     );
 
     modport register_file (     // Monitor ongoing instructions
@@ -53,7 +63,10 @@ interface if_xif_exe;
         input  exe_wrapper_result,
         input  wrapper_rf_req,
         input  wrapper_rf_issue,
-        output rf_wrapper_opnd_ready
+        output rf_wrapper_opnd_ready,
+        output rf_wrapper_wr_ready,
+        output rf_wrapper_wb_valid,
+        output rf_wrapper_wb_frag
     );
 
 endinterface //if_xif_exe

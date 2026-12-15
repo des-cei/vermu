@@ -85,14 +85,36 @@ module vpu_vregfile
     assign rf_re[FU_VLSU] = if_monitor_vlsu.wrapper_exe_instr_valid;
     assign rf_re[FU_VSLD] = if_monitor_vsld.wrapper_exe_instr_valid;
 
+    // FU result valid (one-cycle pulse per fragment; every FU has at most one in flight)
+    logic [2:0] res_valid;
+
+    assign res_valid[FU_VALU] = if_monitor_valu.exe_wrapper_result.xif_fifo_result.result_valid_exec_o;
+    assign res_valid[FU_VLSU] = if_monitor_vlsu.exe_wrapper_result.xif_fifo_result.result_valid_exec_o;
+    assign res_valid[FU_VSLD] = if_monitor_vsld.exe_wrapper_result.xif_fifo_result.result_valid_exec_o;
+
     // Write request valid
     logic [2:0] rf_we;
 
-    assign rf_we[FU_VALU] = if_monitor_valu.exe_wrapper_result.xif_fifo_result.result_valid_exec_o;
-    assign rf_we[FU_VLSU] = if_monitor_vlsu.exe_wrapper_result.xif_fifo_result.result_valid_exec_o;
+    assign rf_we[FU_VALU] = res_valid[FU_VALU];
+    assign rf_we[FU_VLSU] = res_valid[FU_VLSU];
     assign rf_we[FU_VSLD] = (decoded_req[FU_VSLD].instr_enum == VMV_XS ||
                             ((decoded_req[FU_VSLD].instr_enum == VMV_SX) && (decoded_req[FU_VSLD].vl == '0)) ||
-                            ((decoded_req[FU_VSLD].is_reduction) && (decoded_req[FU_VSLD].vl == '0))) ? '0: if_monitor_vsld.exe_wrapper_result.xif_fifo_result.result_valid_exec_o;
+                            ((decoded_req[FU_VSLD].is_reduction) && (decoded_req[FU_VSLD].vl == '0))) ? '0: res_valid[FU_VSLD];
+
+    // Write-back towards the dispatcher (see write_arbiter)
+    logic [2:0]         wr_ready;    // FU write buffer free: the FU may issue
+    logic [2:0]         wb_valid;    // a result of the FU is done with the VRF this cycle
+    dispatch_sideband_t wb_frag [3]; // its fragment
+
+    assign if_monitor_valu.rf_wrapper_wr_ready = wr_ready[FU_VALU];
+    assign if_monitor_vlsu.rf_wrapper_wr_ready = wr_ready[FU_VLSU];
+    assign if_monitor_vsld.rf_wrapper_wr_ready = wr_ready[FU_VSLD];
+    assign if_monitor_valu.rf_wrapper_wb_valid = wb_valid[FU_VALU];
+    assign if_monitor_vlsu.rf_wrapper_wb_valid = wb_valid[FU_VLSU];
+    assign if_monitor_vsld.rf_wrapper_wb_valid = wb_valid[FU_VSLD];
+    assign if_monitor_valu.rf_wrapper_wb_frag  = wb_frag[FU_VALU];
+    assign if_monitor_vlsu.rf_wrapper_wb_frag  = wb_frag[FU_VLSU];
+    assign if_monitor_vsld.rf_wrapper_wb_frag  = wb_frag[FU_VSLD];
 
     //////////////
     // Requests //
@@ -366,6 +388,92 @@ module vpu_vregfile
     // Requests to bank ports //
     ////////////////////////////
 
+    ///////////////////////
+    // Write arbitration //
+    ///////////////////////
+
+    // Each bank has a single write port, whatever the number of read ports, and the
+    // FUs finish independently (VALU and VSLD write in their issue cycle, VLSU when its
+    // transfer ends), so two of them can hit the same bank in one cycle. One is
+    // granted; a FU that loses keeps its row in a one-entry buffer and writes it in a
+    // later cycle. Buffered rows go first (they are older), then live ones,
+    // round-robin within each class.
+    //
+    // A FU with an occupied buffer does not issue (wr_ready low). Every FU has at most
+    // one result in flight, so the buffer cannot overflow and a FU never has a live
+    // and a buffered row at the same time.
+    //
+    // The dispatcher marks a fragment as written on wb_valid, i.e. when its row is
+    // really in the bank (or when the result needs no write), not when the FU
+    // finishes, so consumers of a buffered row wait for it.
+
+    typedef struct packed {
+        vrf_wreq_t          req;
+        dispatch_sideband_t frag;
+    } vrf_wbuf_t;
+
+    vrf_wbuf_t                 wbuf_q    [NUM_FU];
+    logic      [NUM_FU-1:0]    wcand_buf;           // the FU's candidate is its buffered row
+    vrf_wreq_t                 wcand     [NUM_FU];  // write candidate of each FU this cycle
+    logic      [NUM_FU-1:0]    wgnt;                // candidate written this cycle
+    logic [$clog2(NUM_FU)-1:0] wprio_q;             // FU with the highest priority this cycle
+
+    always_comb begin : write_arbiter
+        logic [NUM_FRAGS-1:0] taken;
+        int unsigned          fu;
+        taken = '0;
+        wgnt  = '0;
+        for (int f = 0; f < NUM_FU; f++) begin
+            wcand_buf[f] = wbuf_q[f].req.valid;
+            wcand[f]     = wcand_buf[f] ? wbuf_q[f].req : wreq[f];
+        end
+        for (int pass = 0; pass < 2; pass++) begin                 // pass 0: buffered, pass 1: live
+            for (int k = 0; k < NUM_FU; k++) begin
+                fu = (int'(wprio_q) + k) % NUM_FU;
+                if (wcand[fu].valid && (wcand_buf[fu] == (pass == 0)) &&
+                    !taken[bank_of(wcand[fu].bank)]) begin
+                    wgnt[fu]                       = 1'b1;
+                    taken[bank_of(wcand[fu].bank)] = 1'b1;
+                end
+            end
+        end
+    end
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin : write_buffers
+        if (!rst_ni) begin
+            wprio_q <= '0;
+            for (int fu = 0; fu < NUM_FU; fu++)
+                wbuf_q[fu] <= '0;
+        end else begin
+            wprio_q <= (int'(wprio_q) == NUM_FU - 1) ? '0 : wprio_q + 1'b1;
+            for (int fu = 0; fu < NUM_FU; fu++) begin
+                if (wcand_buf[fu]) begin
+                    if (wgnt[fu]) wbuf_q[fu].req.valid <= 1'b0;    // buffered row written
+                end else if (wreq[fu].valid && !wgnt[fu]) begin
+                    wbuf_q[fu].req  <= wreq[fu];                   // live row lost: keep it
+                    wbuf_q[fu].frag <= res_frag[fu];
+                end
+            end
+        end
+    end
+
+    always_comb begin : write_back
+        for (int fu = 0; fu < NUM_FU; fu++) begin
+            wr_ready[fu] = !wbuf_q[fu].req.valid;
+            if (wcand_buf[fu]) begin
+                wb_valid[fu] = wgnt[fu];
+                wb_frag[fu]  = wbuf_q[fu].frag;
+            end else begin
+                wb_valid[fu] = res_valid[fu] && (!wreq[fu].valid || wgnt[fu]);
+                wb_frag[fu]  = res_frag[fu];
+            end
+        end
+    end
+
+    ////////////////////////////
+    // Requests to bank ports //
+    ////////////////////////////
+
     // Read addresses come from read_port_arbiter
     logic [NUM_FRAGS-1:0][N_RP-1:0][DW-1:0]     bank_rdata;
     logic [NUM_FRAGS-1:0]                       bank_we;
@@ -373,7 +481,8 @@ module vpu_vregfile
     logic [NUM_FRAGS-1:0][DW-1:0]               bank_wdata;
     logic [NUM_FRAGS-1:0][DW-1:0]               bank_wbe;
 
-    // One-hot AND-OR mux: the bank write port takes the request of the FU that hits it
+    // One-hot AND-OR mux: the bank write port takes the granted candidate that hits it
+    // (write_arbiter grants at most one per bank)
     always_comb begin : bank_port_mux
         for (int b = 0; b < NUM_FRAGS; b++) begin
             bank_we[b]    = 1'b0;
@@ -381,11 +490,11 @@ module vpu_vregfile
             bank_wdata[b] = '0;
             bank_wbe[b]   = '0;
             for (int fu = 0; fu < NUM_FU; fu++) begin
-                if (wreq[fu].valid && hits_bank(wreq[fu].bank, b)) begin
+                if (wgnt[fu] && hits_bank(wcand[fu].bank, b)) begin
                     bank_we[b]    |= 1'b1;
-                    bank_waddr[b] |= wreq[fu].vreg_vd;
-                    bank_wdata[b] |= wreq[fu].wdata;
-                    bank_wbe[b]   |= wreq[fu].wbe;
+                    bank_waddr[b] |= wcand[fu].vreg_vd;
+                    bank_wdata[b] |= wcand[fu].wdata;
+                    bank_wbe[b]   |= wcand[fu].wbe;
                 end
             end
         end
@@ -585,19 +694,29 @@ module vpu_vregfile
     end
 
     // A bank is written by one FU at a time: the write port mux relies on it
-    // (reads are arbitrated by read_port_arbiter)
+    // (writes are arbitrated by write_arbiter, reads by read_port_arbiter)
     logic [NUM_FRAGS-1:0][NUM_FU-1:0] bank_wr_fus;
 
     always_comb begin
         bank_wr_fus = '0;
         for (int b = 0; b < NUM_FRAGS; b++)
             for (int fu = 0; fu < NUM_FU; fu++)
-                if (wreq[fu].valid && hits_bank(wreq[fu].bank, b)) bank_wr_fus[b][fu] = 1'b1;
+                if (wgnt[fu] && hits_bank(wcand[fu].bank, b)) bank_wr_fus[b][fu] = 1'b1;
     end
 
     for (genvar b = 0; b < NUM_FRAGS; b++) begin : gen_bank_asserts
         assert property (@(posedge clk_i) disable iff (!rst_ni) $onehot0(bank_wr_fus[b]))
-            else $error("VRF bank %0d written by more than one FU (fus=%b)", b, bank_wr_fus[b]);
+            else $error("VRF bank %0d written by more than one FU (fus=%b)", b, $sampled(bank_wr_fus[b]));
+    end
+
+    for (genvar fu = 0; fu < NUM_FU; fu++) begin : gen_wbuf_asserts
+        // A FU with a buffered row does not produce another result (it may not issue)
+        assert property (@(posedge clk_i) disable iff (!rst_ni) wcand_buf[fu] |-> !res_valid[fu])
+            else $error("VRF %s: result while its write buffer is occupied", FU_NAME[fu]);
+
+        // A FU does not issue while its write buffer is occupied
+        assert property (@(posedge clk_i) disable iff (!rst_ni) rf_re[fu] |-> wr_ready[fu])
+            else $error("VRF %s: issued with its write buffer occupied", FU_NAME[fu]);
     end
 `endif
 

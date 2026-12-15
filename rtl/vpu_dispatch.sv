@@ -71,6 +71,13 @@ module vpu_dispatch
     vpu_compl_issue_t [MAX_INFLIGHT-1:0] rf_issue;
     logic             [MAX_INFLIGHT-1:0] rf_opnd_ready;
 
+    // Write-back from the VRF: a FU may issue only with its write buffer free, and a
+    // fragment counts as written when its row is in the bank (rf_wb_*), which can be
+    // later than the FU result when another FU took the bank's write port.
+    logic               [MAX_INFLIGHT-1:0] rf_wr_ready;
+    logic               [MAX_INFLIGHT-1:0] rf_wb_valid;
+    dispatch_sideband_t [MAX_INFLIGHT-1:0] rf_wb_frag;
+
     // Completed last fragments wait here until all older instructions have
     // completed and the result FIFO can accept them.
     logic              [MAX_INFLIGHT-1:0]    result_pending_q, result_pending_d;
@@ -90,6 +97,9 @@ module vpu_dispatch
     assign fu_valu.wrapper_rf_req                = slot_req[FU_VALU];
     assign fu_valu.wrapper_rf_issue              = rf_issue[FU_VALU];
     assign rf_opnd_ready[FU_VALU]                = fu_valu.rf_wrapper_opnd_ready;
+    assign rf_wr_ready[FU_VALU]                  = fu_valu.rf_wrapper_wr_ready;
+    assign rf_wb_valid[FU_VALU]                  = fu_valu.rf_wrapper_wb_valid;
+    assign rf_wb_frag[FU_VALU]                   = fu_valu.rf_wrapper_wb_frag;
 
     // VLSU 
     assign fu_vlsu.wrapper_exe_instr_valid       = fu_instr_valid[FU_VLSU];
@@ -100,6 +110,9 @@ module vpu_dispatch
     assign fu_vlsu.wrapper_rf_req                = slot_req[FU_VLSU];
     assign fu_vlsu.wrapper_rf_issue              = rf_issue[FU_VLSU];
     assign rf_opnd_ready[FU_VLSU]                = fu_vlsu.rf_wrapper_opnd_ready;
+    assign rf_wr_ready[FU_VLSU]                  = fu_vlsu.rf_wrapper_wr_ready;
+    assign rf_wb_valid[FU_VLSU]                  = fu_vlsu.rf_wrapper_wb_valid;
+    assign rf_wb_frag[FU_VLSU]                   = fu_vlsu.rf_wrapper_wb_frag;
 
     // VSLD 
     assign fu_vsld.wrapper_exe_instr_valid       = fu_instr_valid[FU_VSLD];
@@ -110,6 +123,9 @@ module vpu_dispatch
     assign fu_vsld.wrapper_rf_req                = slot_req[FU_VSLD];
     assign fu_vsld.wrapper_rf_issue              = rf_issue[FU_VSLD];
     assign rf_opnd_ready[FU_VSLD]                = fu_vsld.rf_wrapper_opnd_ready;
+    assign rf_wr_ready[FU_VSLD]                  = fu_vsld.rf_wrapper_wr_ready;
+    assign rf_wb_valid[FU_VSLD]                  = fu_vsld.rf_wrapper_wb_valid;
+    assign rf_wb_frag[FU_VSLD]                   = fu_vsld.rf_wrapper_wb_frag;
 
     function automatic logic [FRAG_CNT_W-1:0] calc_total_frags(
         input logic       is_mask,
@@ -462,10 +478,12 @@ module vpu_dispatch
                         && (slot_q[i].next_frag < slot_q[i].total_frags)
                         && !slot_hazard[i];
 
-            // Issue fires once the FU is ready and the VRF has all its operands
+            // Issue fires once the FU is ready, the VRF has all its operands and the
+            // FU's VRF write buffer is free
             slot_issue_en[i] = slot_req[i]
                              && fu_recv_instr_ready[i]
-                             && rf_opnd_ready[i];
+                             && rf_opnd_ready[i]
+                             && rf_wr_ready[i];
 
             fu_instr_valid[i] = slot_issue_en[i];
             if (slot_req[i]) begin
@@ -551,8 +569,9 @@ module vpu_dispatch
     // Next-state logic //
     //////////////////////
 
-    // Pre-compute result arrivals: which slot completed a fragment this cycle?
-    // frag_idx is recovered from the slot's next_frag at the time of issue
+    // Write-backs: which slot had a fragment written to the VRF this cycle?
+    // (from the VRF write port, not from the FU result: a result that lost the
+    // bank's write port is written later, and consumers must wait for it)
 
     logic [MAX_INFLIGHT-1:0]                 wb_valid;   // fragment writeback this cycle
     logic [MAX_INFLIGHT-1:0][FRAG_CNT_W-1:0] wb_frag;    // which fragment completed
@@ -561,10 +580,10 @@ module vpu_dispatch
 
     always_comb begin
         for (int i = 0; i < MAX_INFLIGHT; i++) begin
-            wb_valid[i]   = fu_result[i].xif_fifo_result.result_valid_exec_o && slot_q[i].valid;
-            wb_frag[i]    = fu_result[i].instr_fragment.vd_frag;
-            wb_is_last[i] = fu_result[i].instr_fragment.is_last;
-            wb_done[i]    = fu_result[i].instr_fragment.vd_frag_done;
+            wb_valid[i]   = rf_wb_valid[i] && slot_q[i].valid;
+            wb_frag[i]    = rf_wb_frag[i].vd_frag;
+            wb_is_last[i] = rf_wb_frag[i].is_last;
+            wb_done[i]    = rf_wb_frag[i].vd_frag_done;
         end
     end
 
