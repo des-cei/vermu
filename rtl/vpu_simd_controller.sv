@@ -21,11 +21,11 @@ module simd_controller
     sew_e sew;
 
     logic is_signed; 
-    logic carry;     // TODO : ?  
+    logic carry;    
 
     assign vpu_req = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded;
     assign iter_vl = if_exe_wrapper.wrapper_exe_instr_issue.instr_fragment.elements; 
-    assign sew = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.eew;
+    assign sew     = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.eew;
 
     assign carry = '0; 
     
@@ -39,7 +39,7 @@ module simd_controller
             FMT_OPIVI_CSRRC: begin
                 scalar_val = $signed(if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.imm5);
                 unique case (vpu_req.eew_vs1)
-                    SEW_8:   for (int i = 0; i < $bits(dw_t)/8; i++) op_s1[i*8 +: 8] = scalar_val[7:0];
+                    SEW_8:   for (int i = 0; i < $bits(dw_t)/8; i++)  op_s1[i*8  +: 8]  = scalar_val[7:0];
                     SEW_16:  for (int i = 0; i < $bits(dw_t)/16; i++) op_s1[i*16 +: 16] = scalar_val[15:0];
                     default: for (int i = 0; i < $bits(dw_t)/32; i++) op_s1[i*32 +: 32] = scalar_val[31:0];
                 endcase
@@ -48,7 +48,7 @@ module simd_controller
             FMT_OPMVX_CSRRSI: begin
                 scalar_val = if_exe_wrapper.wrapper_exe_instr_issue.instr_decoded.rs1_data;
                 unique case (vpu_req.eew_vs1)
-                    SEW_8:   for (int i = 0; i < $bits(dw_t)/8; i++) op_s1[i*8 +: 8] = scalar_val[7:0];
+                    SEW_8:   for (int i = 0; i < $bits(dw_t)/8; i++)  op_s1[i*8  +: 8]  = scalar_val[7:0];
                     SEW_16:  for (int i = 0; i < $bits(dw_t)/16; i++) op_s1[i*16 +: 16] = scalar_val[15:0];
                     default: for (int i = 0; i < $bits(dw_t)/32; i++) op_s1[i*32 +: 32] = scalar_val[31:0];
                 endcase
@@ -118,54 +118,25 @@ module simd_controller
         end
     endgenerate
 
-
-    int lane_limit;
-    int sew_bits;
-    int bit_index; 
-    int lane_idx; 
-    int lane_offset; 
     logic lanes_result_valid; 
 
+    logic [1:0] lg_bytes;
+    dw_t        elem_mask;
+
+    assign lg_bytes = get_eew_log2_bytes(sew);
+
     always_comb begin
-        lane_limit = get_lane_limit(sew, iter_vl); 
-        sew_bits = get_eew_bits(sew);
-    
-        lane_op_s1  = '0;
-        lane_op_s2  = '0;
-        lane_d      = '0;
-        bit_index   = '0;
-        lane_idx    = '0;
-        lane_offset = '0;
-
-        for (int elem = 0; elem < iter_vl; elem++) begin
-            bit_index   = elem * sew_bits;  
-            lane_idx    = bit_index / 32;   
-            lane_offset = bit_index % 32;   
-    
-            if (lane_idx < NUM_LANES) begin
-                unique case (sew)
-                    SEW_8: begin
-                        lane_op_s1[lane_idx][lane_offset +: 8] = op_s1_ext[bit_index +: 8];
-                        lane_op_s2[lane_idx][lane_offset +: 8] = op_s2_ext[bit_index +: 8];
-                        lane_d    [lane_idx][lane_offset +: 8] = op_d_i[bit_index +: 8]; 
-                    end
-                    SEW_16: begin
-                        lane_op_s1[lane_idx][lane_offset +: 16] = op_s1_ext[bit_index +: 16];
-                        lane_op_s2[lane_idx][lane_offset +: 16] = op_s2_ext[bit_index +: 16];
-                        lane_d    [lane_idx][lane_offset +: 16] = op_d_i[bit_index +: 16];
-                    end
-                    SEW_32: begin
-                        lane_op_s1[lane_idx][lane_offset +: 32] = op_s1_ext[bit_index +: 32];
-                        lane_op_s2[lane_idx][lane_offset +: 32] = op_s2_ext[bit_index +: 32];
-                        lane_d    [lane_idx][lane_offset +: 32] = op_d_i[bit_index +: 32];
-                    end
-                    default:;
-                endcase
-            end
-        end 
-
+        elem_mask = '0;
+        for (int b = 0; b < DW/8; b++)
+            if ((sew inside {SEW_8, SEW_16, SEW_32}) && (vl_t'(b >> lg_bytes) < iter_vl))
+                elem_mask[8*b +: 8] = '1;
     end
-        
+
+    assign lane_op_s1 = op_s1_ext & elem_mask;
+    assign lane_op_s2 = op_s2_ext & elem_mask;
+    assign lane_d     = op_d_i    & elem_mask;
+
+
     always_comb begin
         lanes_result_valid = 1'b1;
         for (int i = 0; i < NUM_LANES; i++) begin
