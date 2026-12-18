@@ -18,6 +18,7 @@ module vregfile #(
 
     input  logic [NumBanks-1:0][NumRPorts-1:0][$clog2(NumWords)-1:0] raddr_i,
     output logic [NumBanks-1:0][NumRPorts-1:0][DataWidth-1:0]        rdata_o,
+    input  logic [NumBanks-1:0][NumRPorts-1:0]                       re_i,
 
     input  logic [NumBanks-1:0]                                      we_i,
     input  logic [NumBanks-1:0][$clog2(NumWords)-1:0]                waddr_i,
@@ -27,10 +28,10 @@ module vregfile #(
 
     logic [NumBanks-1:0][NumWords-1:0][DataWidth-1:0] mem_q;
 
-    always_comb begin : read_ports
+    always_ff @(posedge clk_i) begin : read_ports
         for (int b = 0; b < NumBanks; b++)
             for (int p = 0; p < NumRPorts; p++)
-                rdata_o[b][p] = mem_q[b][raddr_i[b][p]];
+               if (re_i[b][p]) rdata_o[b][p] = mem_q[b][raddr_i[b][p]];
     end
 
     always_ff @(posedge clk_i) begin : write_port

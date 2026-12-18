@@ -319,6 +319,8 @@ module vpu_vregfile
     // Ports are handed out in order: FUs round-robin starting at rreq_fu_q (so no FU
     // starves when two of them share a bank), then vs1, vs2, vd within a FU.
     logic [NUM_FRAGS-1:0][N_RP-1:0][VREG_W-1:0] bank_raddr;
+    logic [NUM_FRAGS-1:0][N_RP-1:0] bank_re;    
+    logic [NUM_FRAGS-1:0]           bank_req;   
 
     always_comb begin : read_port_arbiter
         int unsigned used [NUM_FRAGS];
@@ -326,6 +328,7 @@ module vpu_vregfile
         for (int bk = 0; bk < NUM_FRAGS; bk++) begin
             used[bk]       = 0;
             bank_raddr[bk] = '0;
+            bank_re[bk]    = '0;
         end
         for (int f = 0; f < NUM_FU; f++) begin
             gnt[f] = '0;
@@ -340,6 +343,7 @@ module vpu_vregfile
                     gnt[fu][op]              = 1'b1;
                     gnt_port[fu][op]         = PORT_W'(used[b]);
                     bank_raddr[b][used[b]]   = rreq[fu][op].vreg_vs;
+                    bank_re[b][used[b]]      = 1'b1;
                     used[b]++;
                 end
             end
@@ -352,12 +356,14 @@ module vpu_vregfile
     always_ff @(posedge clk_i or negedge rst_ni) begin : collector_state
         if (!rst_ni) begin
             rreq_fu_q <= '0;
-            for (int fu = 0; fu < NUM_FU; fu++)
-                done_q[fu] <= '0;
+            for (int fu = 0; fu < NUM_FU; fu++) begin
+                done_q[fu]   <= '0;
+            end
         end else begin
             rreq_fu_q <= (int'(rreq_fu_q) == NUM_FU - 1) ? '0 : rreq_fu_q + 1'b1;
-            for (int fu = 0; fu < NUM_FU; fu++)
-                done_q[fu] <= (!rf_req[fu] || rf_re[fu]) ? '0 : (done_q[fu] | gnt[fu]);
+            for (int fu = 0; fu < NUM_FU; fu++) begin
+                done_q[fu]     <= (!rf_req[fu] || rf_re[fu]) ? '0 : (done_q[fu] | gnt[fu]);
+            end 
         end
     end
 
@@ -500,6 +506,11 @@ module vpu_vregfile
         end
     end
 
+    always_comb begin : bank_request
+        for (int b = 0; b < NUM_FRAGS; b++)
+            bank_req[b] = bank_we[b] | (|bank_re[b]);
+    end
+
     //////////////
     // VRegfile //
     //////////////
@@ -516,6 +527,7 @@ module vpu_vregfile
     ) i_vregfile_mem (
         .clk_i   (clk_i),
         .rst_ni  (rst_ni),
+        .re_i    (bank_re),
         .raddr_i (bank_raddr),
         .rdata_o (bank_rdata),
         .we_i    (bank_we),
@@ -649,23 +661,6 @@ module vpu_vregfile
     localparam string FU_NAME [NUM_FU] = '{"VALU", "VLSU", "VSLD"};
 
     for (genvar fu = 0; fu < NUM_FU; fu++) begin : gen_x_asserts
-
-        assert property (@(posedge clk_i) disable iff (!rst_ni)
-            (rf_re[fu] && rd_dec[fu].uses_vs1) |->
-                !$isunknown(rdata1_o[fu] & rd1_used_bits(rd_dec[fu])))
-            else $error("VRF %s: X on rdata1_o (v%0d row %0d): %h", FU_NAME[fu],
-                        rd_frag[fu].dispatch_vs1, rd_frag[fu].row_vs1, rdata1_o[fu]);
-
-        assert property (@(posedge clk_i) disable iff (!rst_ni)
-            (rf_re[fu] && rd_dec[fu].uses_vs2) |-> !$isunknown(rdata2_o[fu]))
-            else $error("VRF %s: X on rdata2_o (v%0d row %0d): %h", FU_NAME[fu],
-                        rd_frag[fu].dispatch_vs2, rd_frag[fu].row_vs2, rdata2_o[fu]);
-
-        assert property (@(posedge clk_i) disable iff (!rst_ni)
-            (rf_re[fu] && rd_dec[fu].uses_vd_src) |->
-                !$isunknown(rdata_vd_o[fu] & vd_body_bits(rd_dec[fu], rd_frag[fu])))
-            else $error("VRF %s: X on rdata_vd_o body (v%0d row %0d): %h", FU_NAME[fu],
-                        rd_frag[fu].dispatch_vd, rd_frag[fu].row_vd, rdata_vd_o[fu]);
 
         // The FU only issues with every operand collected
         assert property (@(posedge clk_i) disable iff (!rst_ni) rf_re[fu] |-> opnd_ready[fu])

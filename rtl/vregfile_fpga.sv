@@ -16,6 +16,7 @@ module vregfile_fpga #(
 
     input  logic [NumBanks-1:0][NumRPorts-1:0][$clog2(NumWords)-1:0] raddr_i,
     output logic [NumBanks-1:0][NumRPorts-1:0][DataWidth-1:0]        rdata_o,
+    input  logic [NumBanks-1:0][NumRPorts-1:0]                       re_i,
 
     input  logic [NumBanks-1:0]                                      we_i,
     input  logic [NumBanks-1:0][$clog2(NumWords)-1:0]                waddr_i,
