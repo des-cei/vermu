@@ -127,9 +127,23 @@
                         $sformatf("init_vregs: vmv.v.i v%0d", r), accepted);
     endtask
 
+    // Initialise only v0 (the mask register), so a datapath that reads v0 even for
+    // unmasked instructions does not pick up X. One vmv.v.i at SEW=8, LMUL=1,
+    // vl=VLMAX covers the whole register. Leaves vtype at e8/m1.
+    task automatic init_v0(input logic [4:0] simm5 = 5'd0);
+        int  vlmax = vtb_vlmax(VLEN, 8, 0);
+        bit  accepted;
+        configure_vtype(8, 0, AVL_MAX, vlmax);
+        issue_instr(vtb_enc_opi(rvv_instr_pkg::VMV_VI, 5'd0, 5'd0, simm5), '0, 1'b1,
+                    "init_v0: vmv.v.i v0", accepted);
+    endtask
+
     // Global watchdog
+    bit tb_timed_out   = 1'b0;                // set by the watchdog; forces TB_RESULT: FAIL
+    bit tb_result_done = 1'b0;                // TB_RESULT line already printed
     initial begin
         #50ms;
+        tb_timed_out = 1'b1;
         $fatal(1, "Global timeout");
     end
 
@@ -153,6 +167,31 @@
     task automatic check(input bit cond, input string msg);
         if (!cond) fail(msg);
     endtask
+
+    // Result line parsed by `make tb` / scripts/regress.py:
+    //   TB_RESULT: PASS|FAIL <tb> cases=<n> failed=<m>
+    // New tbs end their main initial block with tb_finish(). Tbs that still end with
+    // their own PASS / $fatal / $finish get the same line from the final block below.
+    // The Makefile also counts any "** Fatal" / "** Error" as FAIL, so an abort from
+    // elsewhere (e.g. an encoder $fatal) is never reported as PASS.
+    string tb_name = $sformatf("%m");
+
+    function automatic void tb_print_result(input string note = "");
+        $display("TB_RESULT: %s %s cases=%0d failed=%0d%s",
+                 (error_count == 0 && !tb_timed_out) ? "PASS" : "FAIL",
+                 tb_name, case_count, case_failed, note);
+        tb_result_done = 1'b1;
+    endfunction
+
+    task automatic tb_finish();
+        tb_print_result();
+        if (error_count != 0) $fatal(1, "FAIL");
+        $finish;
+    endtask
+
+    final begin
+        if (!tb_result_done) tb_print_result(tb_timed_out ? " (timeout)" : "");
+    end
 
     //----------------------------------------------------------------------
     // Instruction helpers
